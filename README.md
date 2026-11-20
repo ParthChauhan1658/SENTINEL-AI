@@ -2,16 +2,32 @@
 
 > **Hackanova 5.0 · The Three Hackeeters**
 
-SENTINEL is a production-grade, real-time clinical escalation platform. It continuously ingests patient vitals from wearable/IoT sensors, runs a five-sublayer AI scoring pipeline, reasons over the data with large language models, and autonomously triggers the appropriate escalation action — SMS alert, email report, EMS dispatch, appointment booking, or fall protocol — without any human in the loop.
+![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white) ![FastAPI](https://img.shields.io/badge/FastAPI-API-009688?logo=fastapi&logoColor=white) ![React](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=black) ![TypeScript](https://img.shields.io/badge/TypeScript-5.9-3178C6?logo=typescript&logoColor=white) ![License](https://img.shields.io/badge/License-All%20rights%20reserved-lightgrey)
+
+SENTINEL is a prototype-stage, real-time clinical escalation platform. It continuously ingests patient vitals from wearable/IoT sensors, runs a five-sublayer scoring pipeline, reasons over the data with large language models when configured, and routes escalation actions such as SMS, email, appointment booking, and fall protocols. EMS dispatch is mocked unless `EMS_API_URL` is configured.
+
+## Demo / Screenshots
+
+<!-- TODO: add screenshot: Dashboard -->
+<!-- TODO: add screenshot: Audit Trail -->
+<!-- TODO: add screenshot: System Health -->
+<!-- TODO: add screenshot: Nearby Doctors -->
+<!-- TODO: add screenshot: Fall protocol -->
+
+[Watch the demo video](<DEMO_VIDEO_URL>)
+
+<!-- TODO: live demo URL if deployed -->
 
 ---
 
 ## Table of Contents
 
+- [Demo / Screenshots](#demo--screenshots)
 - [Architecture Overview](#architecture-overview)
 - [Feature Highlights](#feature-highlights)
 - [Tech Stack](#tech-stack)
 - [Project Structure](#project-structure)
+- [Dataset](#dataset)
 - [Getting Started](#getting-started)
   - [Prerequisites](#prerequisites)
   - [Backend Setup](#backend-setup)
@@ -21,10 +37,14 @@ SENTINEL is a production-grade, real-time clinical escalation platform. It conti
 - [Scoring Pipeline — Five Sub-Layers](#scoring-pipeline--five-sub-layers)
 - [Escalation Engine](#escalation-engine)
 - [Frontend Pages](#frontend-pages)
-- [Nearby Doctors](#nearby-doctors)
+- [Nearby Doctors (UI)](#nearby-doctors-ui)
+- [Nearby Doctors (Backend Logic)](#nearby-doctors-backend-logic)
 - [ML Model — Isolation Forest](#ml-model--isolation-forest)
 - [Testing](#testing)
+- [My Contributions](#my-contributions)
+- [Limitations & Disclaimer](#limitations--disclaimer)
 - [Team](#team)
+- [License](#license)
 
 ---
 
@@ -70,10 +90,10 @@ CSV Dataset / IoT Sensor
  ┌──────────────────────────────────────────────────┐
  │              Escalation Engine                    │
  │  NOMINAL  → no action                            │
- │  ELEVATED → SMS + email                          │
- │  WARNING  → SMS + email + audit                  │
+ │  ELEVATED → no external action                          │
+ │  WARNING → no external action                   │
  │  HIGH     → SMS + email + Calendly appointment   │
- │  CRITICAL → SMS + email + EMS dispatch + audit   │
+ │  CRITICAL → SMS + email + EMS dispatch + optional FCM + voice fallback + audit   │
  │  FALL     → fall protocol (countdown → EMS)      │
  └──────────────────────────────────────────────────┘
         │
@@ -118,10 +138,10 @@ CSV Dataset / IoT Sensor
 | SHAL Band | Actions |
 |-----------|---------|
 | NOMINAL | No action |
-| ELEVATED | SMS alert |
-| WARNING | SMS + email clinical report |
+| ELEVATED | No external action |
+| WARNING | No external action |
 | HIGH | SMS + email + Calendly scheduling link |
-| CRITICAL | SMS + email + EMS dispatch (3-retry with backoff) |
+| CRITICAL | SMS + email + EMS dispatch + optional FCM + voice fallback (3-retry with backoff) |
 | FALL | Fall protocol — 60-second countdown, then EMS if unacknowledged |
 
 ### Fall Detection Protocol
@@ -134,7 +154,7 @@ CSV Dataset / IoT Sensor
 ### Notification Services
 - **Twilio SMS** — vitals summary + top syndrome + Google Maps patient location link
 - **Resend Email** — full HTML clinical report with vitals, score, reasoning, and differential diagnoses
-- **Firebase FCM** — push notifications (service-account JSON configurable)
+- **Firebase FCM** — optional push notifications (requires `FIREBASE_CREDENTIALS_JSON`)
 - Emergency contacts managed via API (Redis-backed; env var contacts are defaults)
 
 ### Appointment Booking — Calendly
@@ -151,8 +171,8 @@ CSV Dataset / IoT Sensor
 - OSM results cached in Redis (5 min) to avoid redundant Overpass queries
 - **Primary sort by rating** (rated facilities first), secondary by composite score
 
-### Immutable Audit Trail
-- Every escalation decision logged to PostgreSQL with full context:
+### Persistent Audit Trail
+- Every routed escalation decision logged to PostgreSQL with full context:
   `patient_id`, `session_id`, `final_score`, `shal_band`, `decision_source`, `reasoning_summary`, `llm_thinking_chain`, `differential_diagnoses`, `ems_dispatched`, `sms_sent`, `email_sent`, `appointment_booked`, `vitals_snapshot`, `syndromes_fired`, `trends_fired`, `actions_latency_ms`
 
 ---
@@ -166,7 +186,7 @@ CSV Dataset / IoT Sensor
 | **AI — LLM** | Google Gemini 2.0 Flash, Anthropic Claude Opus 4.5 |
 | **AI — ML** | Scikit-learn Isolation Forest, NumPy, Pandas |
 | **Database** | PostgreSQL async (Neon serverless) via SQLAlchemy + asyncpg |
-| **Notifications** | Twilio (SMS), Resend (email), Firebase FCM (push) |
+| **Notifications** | Twilio (SMS), Resend (email), Firebase FCM (optional push; requires `FIREBASE_CREDENTIALS_JSON`) |
 | **Scheduling** | Calendly REST API v2 |
 | **Location** | OpenStreetMap Overpass API, SerpAPI (Google Maps ratings) |
 | **Frontend** | React 19, TypeScript, Vite 7, Tailwind CSS v4 |
@@ -179,7 +199,7 @@ CSV Dataset / IoT Sensor
 ## Project Structure
 
 ```
-Hackanova/
+SENTINEL-AI/
 ├── backend/
 │   ├── app/
 │   │   ├── main.py                      # FastAPI app, lifespan, router registration
@@ -201,7 +221,6 @@ Hackanova/
 │   │   ├── ml/
 │   │   │   ├── isolation_forest.py      # IsolationForestWrapper (load/predict)
 │   │   │   ├── train_isolation_forest.py# Training script
-│   │   │   └── sentinel_if.pkl          # Trained model binary
 │   │   ├── models/
 │   │   │   ├── vitals.py                # VitalReading, ProcessedReading, ThresholdFlag
 │   │   │   ├── assessment.py            # RiskAssessment, SHL_BAND, sub-layer results
@@ -226,8 +245,10 @@ Hackanova/
 │   │   ├── test_signal_processor.py
 │   │   ├── test_escalation_engine.py
 │   │   └── test_llm_client.py
+|   |   +-- e2e/                       # 10 integration/load test modules
 │   ├── requirements.txt
 │   ├── docker-compose.yml
+|   +-- setup.bat
 │   ├── run_server.bat
 │   └── run_tests.bat
 ├── frontend/
@@ -237,7 +258,7 @@ Hackanova/
 │               ├── src/
 │               │   ├── components/mockups/sentinel/
 │               │   │   ├── _SentinelNav.tsx     # Shared sidebar navigation
-│               │   │   ├── Login.tsx             # Authentication page
+│               │   │   ├── Login.tsx             # UI mock, no backend authentication
 │               │   │   ├── Dashboard.tsx         # Live vitals dashboard
 │               │   │   ├── AuditTrail.tsx        # Escalation audit log viewer
 │               │   │   ├── SystemHealth.tsx      # Backend service health monitor
@@ -253,8 +274,10 @@ Hackanova/
 ├── doctors/
 │   ├── fetch_doctors.py                 # Standalone OSM doctor finder script
 │   └── server.py                        # Standalone HTTP server for the script
-└── .env                                 # All credentials (never commit)
+└── .env.example                                 # Environment variable template
 ```
+
+`frontend/Asset-Manager` also contains shared workspace libraries and generated artifacts; `artifacts/api-server/` is a scaffold alongside the Sentinel mockup app.
 
 ---
 
@@ -270,16 +293,30 @@ Hackanova/
 | Redis | Any (cloud or local) |
 | PostgreSQL | Any (cloud or local) |
 
-> **Quickest setup**: Use [Upstash](https://upstash.com) for Redis (free tier) and [Neon](https://neon.tech) for PostgreSQL (free tier). Both are already configured in `.env`.
+> **Quickest setup**: Create your own free [Upstash](https://upstash.com) and [Neon](https://neon.tech) accounts, then put their connection URLs in your `.env`.
 
 ---
+
+### Quick Start (demo without API keys)
+
+With local Redis and PostgreSQL running and the included dataset, the backend can run without external API keys. LLM reasoning falls back to rules and EMS dispatch is mocked. The repository Compose file uses credentials different from the backend default, so configure the matching database URL in `.env`. From the repository root:
+
+```bash
+cp .env.example .env
+# Set DATABASE_URL=postgresql+asyncpg://postgres:netrika2026@localhost:5432/netrika in .env
+cd backend
+docker compose up -d
+uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
+```
+
+Then start the frontend using the commands below.
 
 ### Backend Setup
 
 ```bash
 # 1. Clone
-git clone https://github.com/ParthChauhan1658/Hackanova.git
-cd Hackanova
+git clone https://github.com/ParthChauhan1658/SENTINEL-AI.git
+cd SENTINEL-AI
 
 # 2. Create and activate virtual environment
 python -m venv venv
@@ -331,7 +368,7 @@ Navigation: `http://localhost:3000/preview/sentinel/Dashboard`
 
 ## Environment Variables
 
-Create `.env` at the repository root (alongside `backend/`). All variables are optional except Redis and the simulation path — the system degrades gracefully when keys are missing.
+Redis is required. The simulation directory defaults to the repository data folder; other integrations are optional and have fallback behavior where implemented.
 
 ```env
 # ── Redis (required) ────────────────────────────────────────────────────────
@@ -385,7 +422,7 @@ SERP_API_KEY=
 EMS_API_URL=
 
 # ── Simulator ────────────────────────────────────────────────────────────────
-CSV_DATA_DIR=D:\Hackanova\data
+CSV_DATA_DIR=../data   # resolved from backend/ when starting the server
 SIMULATE_INTERVAL=0.5   # seconds between CSV rows (0.5 = 2 readings/sec)
 ```
 
@@ -489,7 +526,7 @@ SL4 — Trend Analysis (bonus 6–12 pts each)
   HRV collapse, Inverse HR↑ + SpO₂↓, Temp trajectory
 
 SL5 — Isolation Forest Anomaly (bonus 5–15 pts)
-  sklearn model trained on normal vital combinations
+  sklearn model trained on synthetic normal vital combinations
   Low contamination score → +5 pts
   Medium → +10 pts, High → +15 pts
 ```
@@ -508,7 +545,7 @@ SL5 — Isolation Forest Anomaly (bonus 5–15 pts)
 
 ## Escalation Engine
 
-The escalation engine is triggered after every pipeline cycle where the SHAL band is ELEVATED or above.
+The escalation engine evaluates every pipeline cycle. ELEVATED and WARNING take the NONE path; HIGH, CRITICAL, and fall events route to their configured actions.
 
 ```
 Assessment received
@@ -519,10 +556,10 @@ Assessment received
 │   └─ SpO₂ < 85% sustained → CRITICAL override
 │
 └─ SHAL Band routing
-    ├─ ELEVATED → SMS alert
-    ├─ WARNING  → SMS + email
+    ├─ ELEVATED → no external action
+    ├─ WARNING  → no external action
     ├─ HIGH     → SMS + email + Calendly scheduling link
-    └─ CRITICAL → SMS + email + EMS dispatch (3 retries, 0/2/4 s backoff)
+    └─ CRITICAL → SMS + email + EMS dispatch + optional FCM + voice fallback (3 retries, 0/2/4 s backoff)
                               + PostgreSQL audit entry
 ```
 
@@ -573,7 +610,7 @@ All pages share the `SentinelLayout` sidebar wrapper with live data polling.
 - **Test Email**: Send a test HTML report via Resend
 - **Book Appointment**: Select Calendly event type from live dropdown, fill patient details, generate scheduling link; link displayed with Open/Copy actions
 
-### Nearby Doctors
+### Nearby Doctors (UI)
 - Patient ID + radius selector + syndrome chip filter
 - Syndromes auto-populated from the latest audit log entry
 - Doctor cards: rank badge, type badge, distance, address, opening hours, rating (⭐), specialization match score bar, Directions / Call / Website buttons
@@ -582,9 +619,9 @@ All pages share the `SentinelLayout` sidebar wrapper with live data polling.
 
 ---
 
-## Nearby Doctors
+## Nearby Doctors (Backend Logic)
 
-The nearby doctors feature combines two data sources:
+The nearby doctors backend combines two data sources:
 
 **OpenStreetMap Overpass API** (free, no key required)
 - Queries `amenity=doctors`, `amenity=clinic`, `amenity=hospital`, `healthcare=doctor`, `amenity=pharmacy`
@@ -619,7 +656,7 @@ The nearby doctors feature combines two data sources:
 
 ## ML Model — Isolation Forest
 
-The Isolation Forest model (`backend/app/ml/sentinel_if.pkl`) is trained on a synthetic dataset of normal vital combinations to detect statistical anomalies.
+The Isolation Forest model (`backend/app/ml/sentinel_if.pkl`) is trained on synthetic normal vital combinations to detect statistical anomalies.
 
 **Input features:**
 `heart_rate`, `respiratory_rate`, `spo2`, `body_temperature`, `hrv_ms`, `ecg_st_deviation_mm`, `ecg_qtc_ms`, `stress_score`, `steps_per_hour`, `sleep_efficiency`, `deep_sleep_pct`, `rem_pct`
@@ -668,12 +705,42 @@ pytest --benchmark-only
 run_tests.bat
 ```
 
+`pytest-benchmark` is included in `backend/requirements.txt`.
+
 Test coverage includes:
 - Signal processor plausibility validation and threshold classification
 - All five scoring sub-layers with edge cases
 - Escalation engine action routing per SHAL band
 - LLM client fallback chain
-- Audit repository write/read round-trips
+- Escalation engine audit-entry creation (repository round-trip tests are not present)
+
+---
+
+## My Contributions
+
+<!-- TODO: replace with your real name, GitHub link, and contributions before submission. -->
+
+My name: [YOUR NAME] | GitHub: [YOUR GITHUB LINK]
+
+What I built / worked on: [LIST YOUR REAL CONTRIBUTIONS]
+
+---
+
+## Limitations & Disclaimer
+
+- The included dataset is synthetic; the system has not been clinically validated and is not a medical device.
+- EMS dispatch uses a mock endpoint by default unless `EMS_API_URL` is configured.
+- Escalation thresholds use NEWS2/MEWS-style rules and have not been clinically tuned.
+- The dashboard defaults to patient `P01`.
+- Login is a UI mock with no backend authentication.
+
+### Future Work
+
+- Validate thresholds with clinical experts and appropriate datasets.
+- Add real authentication and role-based access controls.
+- Integrate and validate an authorized EMS dispatch provider.
+- Add deployment, monitoring, and operational security guidance.
+- Expand automated integration tests for optional service integrations.
 
 ---
 
