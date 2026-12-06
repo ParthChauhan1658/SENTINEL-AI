@@ -10,15 +10,7 @@ SENTINEL is a real-time clinical escalation prototype. It ingests patient vital 
 
 ## Demo / Screenshots
 
-<!-- TODO: add screenshot: Dashboard -->
-<!-- TODO: add screenshot: Audit Trail -->
-<!-- TODO: add screenshot: System Health -->
-<!-- TODO: add screenshot: Nearby Doctors -->
-<!-- TODO: add screenshot: Fall protocol -->
-
-[Watch the demo video](<DEMO_VIDEO_URL>)
-
-<!-- TODO: live demo URL if deployed -->
+Screenshots and a demo video are coming soon.
 
 ---
 
@@ -1329,11 +1321,9 @@ Fixtures cover silent sepsis, normal, exercise, hard override, fall and low-sign
 
 ## My Contributions
 
-<!-- TODO: replace with your real name, GitHub link, and contributions before submission. -->
+My name: Parth Chauhan | GitHub: [github.com/ParthChauhan1658/SENTINEL-AI](https://github.com/ParthChauhan1658/SENTINEL-AI)
 
-My name: [YOUR NAME] | GitHub: [YOUR GITHUB LINK]
-
-What I built / worked on: [LIST YOUR REAL CONTRIBUTIONS]
+What I built / worked on: Contributed to the original SENTINEL build during Hackanova 5.0 as part of The Three Hackeeters. Independently led the full production-hardening pass afterward: JWT authentication and role-based access control, per-customer configuration (hospital/ward/patient-level thresholds and escalation-channel settings), a pluggable ingestion-adapter layer, alert reliability fixes (cooldown/de-duplication, incident-linked audit trail, zero-alert-channel guard), the SL1 scoring-gap fix, and secrets/repo hygiene cleanup — verified end-to-end against real Redis, PostgreSQL and a browser, not just mocked tests.
 
 ---
 
