@@ -76,35 +76,37 @@ def _band(points: int, *ranges: dict) -> ScoreBand:
 
 def default_sl1_thresholds() -> dict[str, list[ScoreBand]]:
     """
-    NEWS2-derived table. The inclusive integer ranges deliberately mirror the
-    original code, including its behaviour for fractional readings that fall
-    between two ranges (e.g. HR 90.5), which score 0.
+    NEWS2-derived table. Ranges are contiguous: the published integer bands
+    (e.g. SpO2 92-93, 94-95) are read as continuous intervals, so a fractional
+    reading such as 91.5 falls in the band above its integer floor instead of
+    between two bands. Readings that are whole numbers (or temperatures to
+    0.1 C) score exactly as before.
     """
     return {
         "heart_rate": [
-            _band(3, {"lte": 40}, {"gte": 131}),
-            _band(2, {"gte": 111, "lte": 130}),
-            _band(1, {"gte": 41, "lte": 50}, {"gte": 91, "lte": 110}),
+            _band(3, {"lte": 40}, {"gt": 130}),
+            _band(2, {"gt": 110, "lte": 130}),
+            _band(1, {"gt": 40, "lte": 50}, {"gt": 90, "lte": 110}),
         ],
         "respiratory_rate": [
             _band(3, {"lte": 8}),
             _band(2, {"gte": 25}),
-            _band(1, {"gte": 9, "lte": 11}, {"gte": 21, "lte": 24}),
+            _band(1, {"gt": 8, "lt": 12}, {"gt": 20, "lt": 25}),
         ],
         "spo2": [
             _band(3, {"lte": 91}),
-            _band(2, {"gte": 92, "lte": 93}),
-            _band(1, {"gte": 94, "lte": 95}),
+            _band(2, {"gt": 91, "lte": 93}),
+            _band(1, {"gt": 93, "lte": 95}),
         ],
         "body_temperature": [
             _band(3, {"lte": 35.0}),
-            _band(2, {"gte": 39.1}),
-            _band(1, {"gte": 35.1, "lte": 36.0}, {"gte": 38.1, "lte": 39.0}),
+            _band(2, {"gt": 39.0}),
+            _band(1, {"gt": 35.0, "lte": 36.0}, {"gt": 38.0, "lte": 39.0}),
         ],
         "hrv_ms": [
             _band(3, {"lt": 25}),
-            _band(2, {"gte": 25, "lte": 39}),
-            _band(1, {"gte": 40, "lte": 54}),
+            _band(2, {"gte": 25, "lt": 40}),
+            _band(1, {"gte": 40, "lt": 55}),
         ],
     }
 

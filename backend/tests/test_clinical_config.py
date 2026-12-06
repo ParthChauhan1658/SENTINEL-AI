@@ -28,24 +28,67 @@ from app.services.config_service import ConfigService
 from app.services.scoring_engine import ScoringEngine, _classify_band
 
 
-# The pre-refactor boundaries, including the fractional gaps, must be preserved.
-@pytest.mark.parametrize("vital,value,expected", [
-    ("heart_rate", 40, 3), ("heart_rate", 40.5, 0), ("heart_rate", 41, 1), ("heart_rate", 50, 1),
-    ("heart_rate", 50.5, 0), ("heart_rate", 90, 0), ("heart_rate", 91, 1), ("heart_rate", 110, 1),
-    ("heart_rate", 110.5, 0), ("heart_rate", 111, 2), ("heart_rate", 130, 2), ("heart_rate", 131, 3),
-    ("respiratory_rate", 8, 3), ("respiratory_rate", 9, 1), ("respiratory_rate", 11, 1),
-    ("respiratory_rate", 12, 0), ("respiratory_rate", 21, 1), ("respiratory_rate", 24, 1),
-    ("respiratory_rate", 25, 2),
-    ("spo2", 91, 3), ("spo2", 91.5, 0), ("spo2", 92, 2), ("spo2", 93, 2), ("spo2", 94, 1),
-    ("spo2", 95, 1), ("spo2", 96, 0),
-    ("body_temperature", 35.0, 3), ("body_temperature", 35.1, 1), ("body_temperature", 36.0, 1),
-    ("body_temperature", 36.1, 0), ("body_temperature", 38.1, 1), ("body_temperature", 39.0, 1),
-    ("body_temperature", 39.05, 0), ("body_temperature", 39.1, 2),
-    ("hrv_ms", 24.9, 3), ("hrv_ms", 25, 2), ("hrv_ms", 39, 2), ("hrv_ms", 39.5, 0),
-    ("hrv_ms", 40, 1), ("hrv_ms", 54, 1), ("hrv_ms", 55, 0),
+def _original_score(vital: str, v: float) -> int:
+    """The pre-refactor integer-range table, kept as an oracle for whole-number input."""
+    if vital == "heart_rate":
+        if v <= 40 or v >= 131: return 3
+        if 111 <= v <= 130: return 2
+        if 41 <= v <= 50 or 91 <= v <= 110: return 1
+    elif vital == "respiratory_rate":
+        if v <= 8: return 3
+        if v >= 25: return 2
+        if 9 <= v <= 11 or 21 <= v <= 24: return 1
+    elif vital == "spo2":
+        if v <= 91: return 3
+        if 92 <= v <= 93: return 2
+        if 94 <= v <= 95: return 1
+    elif vital == "body_temperature":
+        if v <= 35.0: return 3
+        if v >= 39.1: return 2
+        if 35.1 <= v <= 36.0 or 38.1 <= v <= 39.0: return 1
+    elif vital == "hrv_ms":
+        if v < 25: return 3
+        if 25 <= v <= 39: return 2
+        if 40 <= v <= 54: return 1
+    return 0
+
+
+@pytest.mark.parametrize("vital,start,stop,step", [
+    ("heart_rate", 20, 251, 1), ("respiratory_rate", 4, 61, 1), ("spo2", 50, 101, 1),
+    ("hrv_ms", 5, 201, 1), ("body_temperature", 320, 431, 1),     # tenths of a degree
 ])
-def test_default_sl1_table_matches_original(vital, value, expected):
+def test_whole_number_readings_score_exactly_as_before(vital, start, stop, step):
+    scale = 10 if vital == "body_temperature" else 1
+    for raw in range(start, stop, step):
+        value = raw / scale
+        assert DEFAULT_CONFIG.score_vital(vital, value) == _original_score(vital, value), (vital, value)
+
+
+# Fractional readings used to fall between ranges and score 0; they now follow the band
+# of the integer range they sit above.
+@pytest.mark.parametrize("vital,value,expected", [
+    ("spo2", 91.5, 2), ("spo2", 93.5, 1), ("spo2", 95.5, 0), ("spo2", 91.0, 3), ("spo2", 92.0, 2),
+    ("heart_rate", 40.5, 1), ("heart_rate", 50.5, 0), ("heart_rate", 90.5, 1),
+    ("heart_rate", 110.5, 2), ("heart_rate", 130.5, 3),
+    ("respiratory_rate", 8.5, 1), ("respiratory_rate", 11.5, 1), ("respiratory_rate", 20.5, 1),
+    ("respiratory_rate", 24.5, 1), ("respiratory_rate", 12.0, 0), ("respiratory_rate", 20.0, 0),
+    ("body_temperature", 35.05, 1), ("body_temperature", 36.05, 0), ("body_temperature", 38.05, 1),
+    ("body_temperature", 39.05, 2),
+    ("hrv_ms", 24.9, 3), ("hrv_ms", 39.5, 2), ("hrv_ms", 54.5, 1), ("hrv_ms", 55.0, 0),
+])
+def test_fractional_readings_no_longer_fall_between_bands(vital, value, expected):
     assert DEFAULT_CONFIG.score_vital(vital, value) == expected
+
+
+@pytest.mark.parametrize("vital", ["heart_rate", "respiratory_rate", "spo2", "body_temperature", "hrv_ms"])
+def test_no_zero_score_sits_between_two_scored_values(vital):
+    """The old bug's signature: a 0 with an abnormal score just below and just above it."""
+    for i in range(200, 26000):
+        v = i / 100
+        if DEFAULT_CONFIG.score_vital(vital, v) == 0:
+            below = DEFAULT_CONFIG.score_vital(vital, v - 0.3)
+            above = DEFAULT_CONFIG.score_vital(vital, v + 0.3)
+            assert not (below > 0 and above > 0), (vital, v)
 
 
 @pytest.mark.parametrize("score,band", [
