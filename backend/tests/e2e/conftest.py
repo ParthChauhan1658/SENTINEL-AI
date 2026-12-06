@@ -64,10 +64,14 @@ def _check_postgres() -> bool:
 
 
 def _sync_db_url() -> str:
-    raw = os.getenv(
-        "DATABASE_URL_SYNC",
-        os.getenv("DATABASE_URL", "postgresql://postgres:netrika2026@localhost:5432/netrika"),
+    # No credentials live in the repository: set DATABASE_URL (or DATABASE_URL_SYNC), or
+    # POSTGRES_PASSWORD to match docker-compose.yml.
+    default = "postgresql://{user}:{pw}@localhost:5432/{db}".format(
+        user=os.getenv("POSTGRES_USER", "postgres"),
+        pw=os.getenv("POSTGRES_PASSWORD", "change_me_local_dev_only"),
+        db=os.getenv("POSTGRES_DB", "netrika"),
     )
+    raw = os.getenv("DATABASE_URL_SYNC", os.getenv("DATABASE_URL", default))
     # Strip asyncpg driver prefix — psycopg2 uses plain postgresql://
     raw = raw.replace("postgresql+asyncpg://", "postgresql://")
     # asyncpg uses ssl=require; psycopg2 uses sslmode=require
@@ -106,7 +110,9 @@ def require_postgres():
 
 @pytest.fixture(scope="session")
 def base_url() -> str:
-    return "http://localhost:8000"
+    # 127.0.0.1, not "localhost": on Windows "localhost" tries IPv6 first and the fallback
+    # adds 0.2-2 s to a connection, which breaks the latency assertions. Override with E2E_BASE_URL.
+    return os.getenv("E2E_BASE_URL", "http://127.0.0.1:8000")
 
 
 @pytest.fixture(scope="session")
@@ -131,10 +137,26 @@ def db_session():
     conn.close()
 
 
-@pytest.fixture
-def http_client():
+@pytest.fixture(scope="session")
+def auth_headers(base_url) -> dict:
+    """Log in as the bootstrap Admin (SENTINEL_ADMIN_EMAIL / SENTINEL_ADMIN_PASSWORD)."""
     import httpx
-    with httpx.Client(timeout=60.0) as client:
+    email = os.getenv("SENTINEL_ADMIN_EMAIL", "")
+    password = os.getenv("SENTINEL_ADMIN_PASSWORD", "")
+    if not email or not password:
+        pytest.skip("Set SENTINEL_ADMIN_EMAIL and SENTINEL_ADMIN_PASSWORD to run E2E tests")
+    resp = httpx.post(
+        f"{base_url}/api/v1/auth/login",
+        json={"email": email, "password": password}, timeout=10.0,
+    )
+    assert resp.status_code == 200, f"E2E login failed: {resp.status_code}"
+    return {"Authorization": f"Bearer {resp.json()['access_token']}"}
+
+
+@pytest.fixture
+def http_client(auth_headers):
+    import httpx
+    with httpx.Client(timeout=60.0, headers=auth_headers) as client:
         yield client
 
 

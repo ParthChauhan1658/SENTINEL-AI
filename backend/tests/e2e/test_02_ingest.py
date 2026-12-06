@@ -66,7 +66,10 @@ def test_low_signal_reading_accepted(http_client, base_url, low_signal_reading):
 def test_empty_body_returns_422(http_client, base_url):
     resp = http_client.post(f"{base_url}{INGEST_URL}", json={})
     assert resp.status_code == 422, f"Expected 422, got {resp.status_code}"
-    print(f"\nEmpty body validation error: {resp.json()['detail'][0]['msg'] if resp.json().get('detail') else resp.text[:100]}")
+    detail = resp.json().get("detail")
+    # Pydantic errors arrive as a list; adapter errors as a plain string
+    message = detail[0]["msg"] if isinstance(detail, list) and detail else str(detail or resp.text[:100])
+    print(f"\nEmpty body validation error: {message}")
 
 
 def test_missing_required_fields_returns_422(http_client, base_url):

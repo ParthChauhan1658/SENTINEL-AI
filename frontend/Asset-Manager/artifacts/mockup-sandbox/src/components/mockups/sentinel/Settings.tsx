@@ -501,56 +501,33 @@ function AppointmentSection({ toast }: { toast: (m: string, t?: ToastType) => vo
 
 // ─── Profile Section ──────────────────────────────────────────────────────────
 
-function ProfileSection({ toast }: { toast: (m: string, t?: ToastType) => void }) {
-  const [name, setName]   = useState('')
-  const [email, setEmail] = useState('')
-  const [role, setRole]   = useState('Doctor')
+function ProfileSection() {
+  const [user, setUser] = useState<{ name?: string; email?: string; role?: string }>({})
 
   useEffect(() => {
     try {
-      const raw = localStorage.getItem('sentinel_user')
-      if (raw) {
-        const u = JSON.parse(raw)
-        setName(u.name ?? '')
-        setEmail(u.email ?? '')
-        setRole(u.role ?? 'Doctor')
-      }
+      setUser(JSON.parse(localStorage.getItem('sentinel_user') ?? '{}'))
     } catch { /* ignore */ }
   }, [])
-
-  function save(e: React.FormEvent) {
-    e.preventDefault()
-    localStorage.setItem('sentinel_user', JSON.stringify({ name, email, role }))
-    toast('Profile saved', 'success')
-  }
 
   return (
     <Card className="p-5">
       <SectionLabel>Your Profile</SectionLabel>
-      <form onSubmit={save} className="space-y-4">
-        <div className="grid grid-cols-2 gap-3">
-          <div>
-            <label className="block text-[10px] font-bold uppercase tracking-widest text-[#9b8768] mb-1.5">Full Name</label>
-            <Input value={name} onChange={e => setName(e.target.value)} placeholder="Dr. Jane Smith"/>
-          </div>
-          <div>
-            <label className="block text-[10px] font-bold uppercase tracking-widest text-[#9b8768] mb-1.5">Role</label>
-            <Select value={role} onChange={e => setRole(e.target.value)}>
-              {['Doctor', 'Nurse', 'Admin', 'Technician'].map(r => <option key={r}>{r}</option>)}
-            </Select>
-          </div>
+      <dl className="grid grid-cols-2 gap-4">
+        <div>
+          <dt className="text-[10px] font-bold uppercase tracking-widest text-[#9b8768] mb-1">Full Name</dt>
+          <dd className="text-sm text-[#271a0c]">{user.name}</dd>
         </div>
         <div>
-          <label className="block text-[10px] font-bold uppercase tracking-widest text-[#9b8768] mb-1.5">Email</label>
-          <Input type="email" value={email} onChange={e => setEmail(e.target.value)} placeholder="you@hospital.com"/>
+          <dt className="text-[10px] font-bold uppercase tracking-widest text-[#9b8768] mb-1">Role</dt>
+          <dd className="text-sm text-[#271a0c]">{user.role}</dd>
         </div>
-        <div className="flex justify-end">
-          <button type="submit"
-            className="px-5 py-2 rounded-xl bg-[#1a6b58] text-white text-sm font-semibold hover:bg-[#155a49] transition-colors">
-            Save Profile
-          </button>
+        <div>
+          <dt className="text-[10px] font-bold uppercase tracking-widest text-[#9b8768] mb-1">Email</dt>
+          <dd className="text-sm text-[#271a0c]">{user.email}</dd>
         </div>
-      </form>
+      </dl>
+      <p className="text-xs text-[#9b8768] mt-4">Accounts and roles are managed by your SENTINEL administrator.</p>
     </Card>
   )
 }
@@ -609,7 +586,7 @@ export function Settings() {
 
         {tab === 'contacts'     && <ContactsSection    toast={toast}/>}
         {tab === 'appointments' && <AppointmentSection toast={toast}/>}
-        {tab === 'profile'      && <ProfileSection     toast={toast}/>}
+        {tab === 'profile'      && <ProfileSection/>}
       </div>
     </SentinelLayout>
   )

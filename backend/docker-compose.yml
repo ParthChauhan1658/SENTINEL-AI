@@ -1,22 +1,26 @@
-version: "3.9"
-
+# Local development services. Credentials come from the environment (or a .env file
+# next to this file); the defaults below are placeholders for a throwaway local
+# database only — set POSTGRES_PASSWORD, and use the same value in DATABASE_URL.
+#
+#   export POSTGRES_PASSWORD=<something random>
+#   docker compose up -d
 services:
   redis:
     image: redis:7-alpine
-    container_name: sentinel_redis
+    container_name: ${SENTINEL_REDIS_CONTAINER:-sentinel_redis}
     ports:
-      - "6379:6379"
+      - "127.0.0.1:${REDIS_PORT:-6379}:6379"
     restart: unless-stopped
 
   postgres:
     image: postgres:15-alpine
-    container_name: sentinel_postgres
+    container_name: ${SENTINEL_PG_CONTAINER:-sentinel_postgres}
     ports:
-      - "5432:5432"
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
     environment:
-      POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: netrika2026
-      POSTGRES_DB: netrika
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change_me_local_dev_only}
+      POSTGRES_DB: ${POSTGRES_DB:-netrika}
     restart: unless-stopped
     volumes:
       - sentinel_pg_data:/var/lib/postgresql/data

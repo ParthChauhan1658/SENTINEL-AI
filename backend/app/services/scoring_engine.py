@@ -22,10 +22,6 @@ from app.core.constants import (
     HOLD_LOG_LATEST_KEY,
     HRV_ACUTE_DROP_ADDITIVE_POINTS,
     MEWS_FLAG_THRESHOLD,
-    SHAL_ELEVATED_MAX,
-    SHAL_HIGH_MAX,
-    SHAL_NOMINAL_MAX,
-    SHAL_WARNING_MAX,
     SL1_NORMALISED_MAX,
     SL1_RAW_MAX,
     SL1_WEIGHTS,
@@ -40,7 +36,6 @@ from app.core.rule_engine import (
     compute_sl1,
     compute_sl3,
     compute_sl4,
-    _SCORERS,
 )
 from app.ml.isolation_forest import IsolationForestWrapper
 from app.models.assessment import (
@@ -55,19 +50,21 @@ from app.models.assessment import (
     SL4Result,
     SL5Result,
 )
+from app.models.clinical_config import DEFAULT_CONFIG, BandCutoffs, SirsCriteria
 from app.models.vitals import ECGRhythm, ProcessedReading
+from app.services.config_service import ConfigService, ResolvedConfig
 
 logger = logging.getLogger(__name__)
 
 
-def _classify_band(score: float) -> SHALBand:
-    if score <= SHAL_NOMINAL_MAX:
+def _classify_band(score: float, cutoffs: BandCutoffs = DEFAULT_CONFIG.band_cutoffs) -> SHALBand:
+    if score <= cutoffs.nominal_max:
         return SHALBand.NOMINAL
-    if score <= SHAL_ELEVATED_MAX:
+    if score <= cutoffs.elevated_max:
         return SHALBand.ELEVATED
-    if score <= SHAL_WARNING_MAX:
+    if score <= cutoffs.warning_max:
         return SHALBand.WARNING
-    if score <= SHAL_HIGH_MAX:
+    if score <= cutoffs.high_max:
         return SHALBand.HIGH
     return SHALBand.CRITICAL
 
@@ -76,6 +73,7 @@ def _build_watch_condition(
     validated_vitals: dict[str, Optional[float]],
     sl3: SL3Result,
     sl1_scores: dict[str, int],
+    sirs: SirsCriteria = DEFAULT_CONFIG.sl3_criteria.sirs,
 ) -> str:
     """
     Generate a clinically meaningful HOLD watch condition sentence.
@@ -116,15 +114,19 @@ def _build_watch_condition(
 
     # SIRS: check if 2/3 criteria met
     sirs_count = sum([
-        hr is not None and hr > 90,
-        temp is not None and temp > 38.0,
-        rr is not None and rr > 20,
+        hr is not None and hr > sirs.hr_gt,
+        temp is not None and temp > sirs.temp_gt,
+        rr is not None and rr > sirs.rr_gt,
     ])
     if sirs_count == 2 and "SIRS / Early Sepsis" not in sl3.syndromes_fired:
         missing = []
-        if hr is None or hr <= 90:    missing.append(f"HR > 90 (currently {hr:.0f})" if hr else "HR > 90")
-        if temp is None or temp <= 38: missing.append(f"Temp > 38.0°C (currently {temp:.1f}°C)" if temp else "Temp > 38.0°C")
-        if rr is None or rr <= 20:    missing.append(f"RR > 20 (currently {rr:.0f})" if rr else "RR > 20")
+        if hr is None or hr <= sirs.hr_gt:
+            missing.append(f"HR > {sirs.hr_gt:g} (currently {hr:.0f})" if hr else f"HR > {sirs.hr_gt:g}")
+        if temp is None or temp <= sirs.temp_gt:
+            limit = f"Temp > {sirs.temp_gt:.1f}°C"
+            missing.append(f"{limit} (currently {temp:.1f}°C)" if temp else limit)
+        if rr is None or rr <= sirs.rr_gt:
+            missing.append(f"RR > {sirs.rr_gt:g} (currently {rr:.0f})" if rr else f"RR > {sirs.rr_gt:g}")
         almost_syndromes.append(f"SIRS triad not yet complete — missing {'; '.join(missing)}")
 
     condition_parts = watch_parts[:2] + almost_syndromes[:1]
@@ -203,9 +205,11 @@ class ScoringEngine:
         self,
         redis_client: RedisClient,
         if_model: IsolationForestWrapper,
+        config_service: Optional[ConfigService] = None,   # None → built-in defaults
     ) -> None:
         self.redis    = redis_client
         self.if_model = if_model
+        self.config_service = config_service
 
     async def score(self, processed: ProcessedReading) -> RiskAssessment:
         now = datetime.now(timezone.utc)
@@ -214,19 +218,25 @@ class ScoringEngine:
         reading_id = processed.original.reading_id
         validated  = processed.validated_vitals
 
+        resolved = (
+            await self.config_service.resolve(patient_id)
+            if self.config_service else ResolvedConfig(DEFAULT_CONFIG)
+        )
+        config = resolved.config
+
         # ── Step 1: Retrieve Redis windows ────────────────────────────────────
         window_data: dict[str, list[float]] = {}
         for vital in RE_TIER_A:
             window_data[vital] = await self.redis.get_window(patient_id, vital)
 
         # ── Step 2: Compute SL1 ───────────────────────────────────────────────
-        sl1 = compute_sl1(validated, window_data)
+        sl1 = compute_sl1(validated, window_data, config)
 
         # ── Step 3: Compute SL2 (weight modifiers + additive bonuses) ─────────
         sl2 = self._compute_sl2(processed, validated, sl1)
 
         # ── Step 4: Compute SL3 (syndromes + qSOFA) ───────────────────────────
-        sl3 = compute_sl3(validated, sl1.vital_scores)
+        sl3 = compute_sl3(validated, sl1.vital_scores, config)
 
         # ── Step 5: Compute SL4 (trend bonuses) ───────────────────────────────
         sl4 = compute_sl4(window_data, validated)
@@ -260,7 +270,7 @@ class ScoringEngine:
                 review_flag_added=True,
             )
 
-        shal_band = _classify_band(final_score)
+        shal_band = _classify_band(final_score, config.band_cutoffs)
 
         # ── Flat contributor list ──────────────────────────────────────────────
         all_contributors: list[ScoreContributor] = []
@@ -291,7 +301,9 @@ class ScoringEngine:
         # ── HOLD log ──────────────────────────────────────────────────────────
         hold_log: Optional[HOLDLogEntry] = None
         if shal_band in (SHALBand.ELEVATED, SHALBand.WARNING) and not hard_override_active:
-            watch_cond = _build_watch_condition(validated, sl3, sl1.vital_scores)
+            watch_cond = _build_watch_condition(
+                validated, sl3, sl1.vital_scores, config.sl3_criteria.sirs
+            )
             hold_log = HOLDLogEntry(
                 patient_id=patient_id,
                 session_id=session_id,
@@ -336,6 +348,7 @@ class ScoringEngine:
             hold_log=hold_log,
             xai_narrative=xai,
             assessed_at=now,
+            config_applied=resolved.label,
         )
 
     # ── SL2 computation (weight modifiers + additive bonuses) ─────────────────

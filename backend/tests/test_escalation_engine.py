@@ -205,6 +205,7 @@ def _build_engine(
         notify.send_critical_sms = AsyncMock(return_value=_ok("SMS"))
         notify.send_critical_email = AsyncMock(return_value=_ok("EMAIL"))
         notify.send_fcm_push = AsyncMock(return_value=_ok("FCM"))
+        notify.send_critical_call = AsyncMock(return_value=_ok("CALL"))
 
     if ems is None:
         ems = AsyncMock()
@@ -240,12 +241,13 @@ def _build_engine(
 # ── Tests: EscalationEngine ────────────────────────────────────────────────────
 
 @pytest.mark.asyncio
-async def test_critical_path_dispatches_all_4_actions(redis_client):
-    """CRITICAL band triggers EMS + SMS + email + FCM in parallel."""
+async def test_critical_path_dispatches_all_5_actions(redis_client):
+    """CRITICAL band triggers EMS + SMS + email + FCM + voice call in parallel."""
     notify = AsyncMock()
     notify.send_critical_sms   = AsyncMock(return_value=_ok("SMS"))
     notify.send_critical_email = AsyncMock(return_value=_ok("EMAIL"))
     notify.send_fcm_push       = AsyncMock(return_value=_ok("FCM"))
+    notify.send_critical_call  = AsyncMock(return_value=_ok("CALL"))
 
     ems = AsyncMock()
     ems.dispatch = AsyncMock(return_value=_ok("EMS"))
@@ -257,10 +259,11 @@ async def test_critical_path_dispatches_all_4_actions(redis_client):
 
     assert result.escalation_path == EscalationPath.CRITICAL
     action_types = {a.action_type for a in result.actions}
-    assert {"EMS", "SMS", "EMAIL", "FCM"}.issubset(action_types)
+    assert {"EMS", "SMS", "EMAIL", "FCM", "CALL"}.issubset(action_types)
     notify.send_critical_sms.assert_called_once()
     notify.send_critical_email.assert_called_once()
     notify.send_fcm_push.assert_called_once()
+    notify.send_critical_call.assert_called_once()
     ems.dispatch.assert_called_once()
 
 
@@ -398,6 +401,7 @@ async def test_reasoning_generated_when_none_for_fall(redis_client):
 
     # Pass reasoning=None — engine must generate it internally
     result = await engine.escalate(processed, assessment, reasoning=None)
+    await engine.drain()      # the fall protocol (and its audit write) runs in the background
 
     assert result.escalation_path == EscalationPath.FALL
     # audit build_entry was called with an auto-generated reasoning
@@ -418,6 +422,7 @@ async def test_fall_delegation_to_fall_protocol(redis_client):
     assessment = _make_assessment(SHALBand.NOMINAL, final_score=15.0)
 
     result = await engine.escalate(processed, assessment, _make_reasoning())
+    await engine.drain()
 
     assert result.escalation_path == EscalationPath.FALL
     fall_proto.handle.assert_called_once()

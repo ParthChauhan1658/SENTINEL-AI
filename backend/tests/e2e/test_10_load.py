@@ -90,7 +90,7 @@ def test_ring_buffer_caps_at_12(http_client, base_url, redis_client):
 
 
 @pytest.mark.asyncio
-async def test_concurrent_patients(base_url, redis_client):
+async def test_concurrent_patients(base_url, redis_client, auth_headers):
     """3 patients processing 10 readings each simultaneously."""
     import httpx
 
@@ -101,7 +101,7 @@ async def test_concurrent_patients(base_url, redis_client):
     ]
 
     async def send_readings(patient_id: str):
-        async with httpx.AsyncClient(timeout=30.0) as client:
+        async with httpx.AsyncClient(timeout=30.0, headers=auth_headers) as client:
             for i in range(10):
                 reading = _make_reading(patient_id, heart_rate=70.0 + i)
                 await client.post(f"{base_url}{INGEST_URL}", json=reading)

@@ -199,7 +199,9 @@ EMS_MOCK_URL: str = "https://mock-ems.sentinel.local/dispatch"
 EMS_TIMEOUT_SECONDS: float = 5.0
 EMS_MAX_RETRIES: int = 3
 EMS_RETRY_BACKOFF_SECONDS: list[float] = [0, 2, 4]
-ESCALATION_CRITICAL_TIMEOUT_SECONDS: float = 10.0
+ESCALATION_CRITICAL_TIMEOUT_SECONDS: float = 10.0   # SMS / email / FCM / voice
+# EMS has its own budget: 3 attempts × 5 s + 6 s backoff + 10 s voice fallback = 31 s worst case.
+ESCALATION_EMS_TIMEOUT_SECONDS: float = 40.0
 
 # Twilio
 TWILIO_ACCOUNT_SID_ENV: str = "TWILIO_ACCOUNT_SID"
@@ -252,6 +254,15 @@ DATABASE_URL_DEFAULT: str = (
     "postgresql+asyncpg://sentinel:sentinel@localhost:5432/sentinel"
 )
 AUDIT_QUERY_LIMIT_DEFAULT: int = 50
+
+# ── Alert cooldown ─────────────────────────────────────────────────────────────
+ALERT_COOLDOWN_ENV: str = "ALERT_COOLDOWN_SECONDS"
+ALERT_COOLDOWN_DEFAULT_SECONDS: int = 300
+ALERT_COOLDOWN_KEY: str = "cooldown:{patient_id}:{level}"
+
+# Last successful EMS dispatch per patient (prevents a duplicate from a running fall countdown)
+EMS_DISPATCHED_AT_KEY: str = "ems:{patient_id}:dispatched_at"
+EMS_DISPATCHED_AT_TTL_SECONDS: int = 600
 
 # Redis additional events
 EMERGENCY_DISPATCHED_EVENT: str = "EMERGENCY_DISPATCHED"

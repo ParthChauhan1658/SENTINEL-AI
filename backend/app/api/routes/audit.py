@@ -8,11 +8,14 @@ GET  /api/v1/audit/patient/{patient_id}/latest — most recent entries for a pat
 
 from __future__ import annotations
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 
+from app.api.auth import require
 from app.core.constants import AUDIT_QUERY_LIMIT_DEFAULT
+from app.core.security import Permission
 
-router = APIRouter()
+# Every audit route requires audit access.
+router = APIRouter(dependencies=[Depends(require(Permission.AUDIT_READ))])
 
 
 def _serialize(entry) -> dict:
@@ -23,6 +26,9 @@ def _serialize(entry) -> dict:
         "session_id":           entry.session_id,
         "reading_id":           entry.reading_id,
         "escalated_at":         entry.escalated_at.isoformat() if entry.escalated_at else None,
+        "config_applied":       entry.config_applied,
+        "escalation_id":        entry.escalation_id,
+        "escalation_status":    entry.escalation_status or "DISPATCHED",
         "final_score":          entry.final_score,
         "shal_band":            entry.shal_band,
         "hard_override_active": entry.hard_override_active,
@@ -76,6 +82,16 @@ async def patient_audit_latest(
         "count": len(entries),
         "entries": [_serialize(e) for e in entries],
     }
+
+
+@router.get("/api/v1/audit/incident/{escalation_id}")
+async def get_incident(escalation_id: str, request: Request):
+    """All audit rows of one incident: the escalation and any late follow-up outcome."""
+    entries = await request.app.state.audit_repo.get_by_escalation_id(escalation_id)
+    if not entries:
+        raise HTTPException(status_code=404, detail=f"No incident {escalation_id}")
+    return {"escalation_id": escalation_id, "count": len(entries),
+            "entries": [_serialize(e) for e in entries]}
 
 
 @router.get("/api/v1/audit/{entry_id}")

@@ -14,7 +14,7 @@ function Card({ children, className = '' }: { children: React.ReactNode; classNa
   )
 }
 
-type ServiceStatus = 'connected' | 'loaded' | 'configured' | 'mock' | 'error' | 'ok'
+type ServiceStatus = 'connected' | 'loaded' | 'configured' | 'mock' | 'error' | 'ok' | 'unknown'
 
 interface Service {
   key: string
@@ -28,11 +28,12 @@ interface Service {
 function statusColor(s: ServiceStatus) {
   if (s === 'connected' || s === 'loaded' || s === 'configured' || s === 'ok') return '#196f5a'
   if (s === 'mock') return '#c97f10'
+  if (s === 'unknown') return '#9d8a72'
   return '#b83025'
 }
 
 function statusLabel(s: ServiceStatus) {
-  const map: Record<string, string> = { connected: 'Connected', loaded: 'Loaded', configured: 'Configured', ok: 'OK', mock: 'Mock Mode', error: 'Error' }
+  const map: Record<string, string> = { connected: 'Connected', loaded: 'Loaded', configured: 'Configured', ok: 'OK', mock: 'Mock Mode', error: 'Error', unknown: 'Unknown' }
   return map[s] ?? s
 }
 
@@ -44,15 +45,15 @@ function IconAlert() { return <svg className="w-5 h-5" viewBox="0 0 24 24" fill=
 function IconCal() { return <svg className="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5"><rect x="3" y="4" width="18" height="18" rx="2" ry="2" /><line x1="16" x2="16" y1="2" y2="6" /><line x1="8" x2="8" y1="2" y2="6" /><line x1="3" x2="21" y1="10" y2="10" /></svg> }
 
 const SERVICES: Service[] = [
-  { key: 'redis', label: 'Redis Cache', status: 'connected', latency: 0.8, icon: <IconWifi />, details: 'In-memory cache for real-time vital buffers and session state' },
-  { key: 'isolation_forest', label: 'Isolation Forest ML', status: 'loaded', latency: 4.2, icon: <IconCpu />, details: 'Anomaly detection model for unsupervised vital pattern analysis' },
-  { key: 'claude_api', label: 'Claude AI (Anthropic)', status: 'configured', latency: 820, icon: <IconCpu />, details: 'Primary LLM for clinical narrative generation and reasoning chains' },
-  { key: 'gemini_api', label: 'Gemini AI (Google)', status: 'configured', latency: 650, icon: <IconCpu />, details: 'Secondary LLM with multimodal capabilities for ECG analysis' },
-  { key: 'database', label: 'PostgreSQL Database', status: 'configured', latency: 12, icon: <IconDb />, details: 'Primary persistent store for patient records and audit trail' },
-  { key: 'twilio', label: 'Twilio SMS/Voice', status: 'configured', latency: 180, icon: <IconBell />, details: 'SMS and voice calls for critical escalation notifications' },
-  { key: 'sendgrid', label: 'SendGrid Email', status: 'configured', latency: 220, icon: <IconBell />, details: 'Email notifications to on-call physicians and ward staff' },
-  { key: 'cal_com', label: 'Cal.com Scheduling', status: 'configured', latency: 310, icon: <IconCal />, details: 'Automated appointment scheduling for physician follow-ups' },
-  { key: 'ems', label: 'EMS Integration', status: 'mock', icon: <IconAlert />, details: 'Emergency Medical Services API — running in mock/simulation mode' },
+  { key: 'redis', label: 'Redis Cache', status: 'unknown', icon: <IconWifi />, details: 'In-memory cache for real-time vital buffers and session state' },
+  { key: 'isolation_forest', label: 'Isolation Forest ML', status: 'unknown', icon: <IconCpu />, details: 'Anomaly detection model for unsupervised vital pattern analysis' },
+  { key: 'claude_api', label: 'Claude AI (Anthropic)', status: 'unknown', icon: <IconCpu />, details: 'Primary LLM for clinical narrative generation and reasoning chains' },
+  { key: 'gemini_api', label: 'Gemini AI (Google)', status: 'unknown', icon: <IconCpu />, details: 'Secondary LLM with multimodal capabilities for ECG analysis' },
+  { key: 'database', label: 'PostgreSQL Database', status: 'unknown', icon: <IconDb />, details: 'Primary persistent store for patient records and audit trail' },
+  { key: 'twilio', label: 'Twilio SMS/Voice', status: 'unknown', icon: <IconBell />, details: 'SMS and voice calls for critical escalation notifications' },
+  { key: 'sendgrid', label: 'SendGrid Email', status: 'unknown', icon: <IconBell />, details: 'Email notifications to on-call physicians and ward staff' },
+  { key: 'calendly', label: 'Calendly Scheduling', status: 'unknown', icon: <IconCal />, details: 'Automated appointment scheduling for physician follow-ups' },
+  { key: 'ems', label: 'EMS Integration', status: 'unknown', icon: <IconAlert />, details: 'Emergency Medical Services dispatch API' },
 ]
 
 function MetricGauge({ label, value, unit, color }: { label: string; value: number; unit: string; color: string }) {
@@ -86,6 +87,7 @@ export function SystemHealth() {
   const [recentAudit, setRecentAudit]   = useState<AuditEntry[]>([])
   const [simRunning, setSimRunning]     = useState<boolean | null>(null)
   const [simTicks, setSimTicks]         = useState<number>(0)
+  const [apiLatencyMs, setApiLatencyMs] = useState<number | null>(null)   // measured /health round trip
 
   // Uptime ticker
   useEffect(() => { const id = setInterval(() => setUptimeSeconds(u => u + 1), 1000); return () => clearInterval(id) }, [])
@@ -99,7 +101,7 @@ export function SystemHealth() {
       if (s.key === 'gemini_api')       return { ...s, status: h.gemini_api === 'configured' ? 'configured' : 'error' as ServiceStatus }
       if (s.key === 'twilio')           return { ...s, status: h.twilio === 'configured' ? 'configured' : 'error' as ServiceStatus }
       if (s.key === 'sendgrid')         return { ...s, status: h.sendgrid === 'configured' ? 'configured' : 'error' as ServiceStatus }
-      if (s.key === 'cal_com')          return { ...s, status: h.cal_com === 'configured' ? 'configured' : 'error' as ServiceStatus }
+      if (s.key === 'calendly')         return { ...s, status: h.calendly === 'configured' ? 'configured' : 'error' as ServiceStatus }
       if (s.key === 'ems')              return { ...s, status: (h.ems === 'mock' ? 'mock' : h.ems === 'configured' ? 'configured' : 'error') as ServiceStatus }
       return s
     }))
@@ -111,13 +113,15 @@ export function SystemHealth() {
     let cancelled = false
     async function poll() {
       try {
+        const t0 = performance.now()
         const [h, audit, sim] = await Promise.allSettled([
-          fetchHealth(),
+          fetchHealth().then(v => { setApiLatencyMs(Math.round(performance.now() - t0)); return v }),
           fetchAuditLog(5),
           fetchSimulatorStatus('P01'),
         ])
         if (cancelled) return
         if (h.status === 'fulfilled')     applyHealth(h.value)
+        else                            { setServices(SERVICES); setApiLatencyMs(null) }
         if (audit.status === 'fulfilled') setRecentAudit(audit.value.entries)
         if (sim.status === 'fulfilled')   { setSimRunning(sim.value.is_running); setSimTicks(sim.value.ticks_sent) }
         else                              setSimRunning(false)
@@ -130,9 +134,15 @@ export function SystemHealth() {
 
   const refresh = () => {
     setLoading(true)
-    Promise.allSettled([fetchHealth(), fetchAuditLog(5), fetchSimulatorStatus('P01')])
+    const t0 = performance.now()
+    Promise.allSettled([
+      fetchHealth().then(v => { setApiLatencyMs(Math.round(performance.now() - t0)); return v }),
+      fetchAuditLog(5),
+      fetchSimulatorStatus('P01'),
+    ])
       .then(([h, audit, sim]) => {
         if (h.status === 'fulfilled')     applyHealth(h.value)
+        else                            { setServices(SERVICES); setApiLatencyMs(null) }
         if (audit.status === 'fulfilled') setRecentAudit(audit.value.entries)
         if (sim.status === 'fulfilled')   { setSimRunning(sim.value.is_running); setSimTicks(sim.value.ticks_sent) }
         setLastRefresh(new Date())
@@ -145,7 +155,7 @@ export function SystemHealth() {
     return `${h}h ${m}m ${sec}s`
   }
 
-  const healthy = services.filter(s => s.status !== 'error').length
+  const healthy = services.filter(s => s.status !== 'error' && s.status !== 'unknown').length
 
   // Build recent events from live audit entries
   function auditEventType(e: AuditEntry) {
@@ -217,15 +227,13 @@ export function SystemHealth() {
         </div>
       </Card>
 
-      {/* Gauges */}
+      {/* Measured performance: only what the browser can actually observe */}
       <Card className="p-5">
-        <p className="text-[10px] font-semibold uppercase tracking-widest text-[#9d8a72] mb-4">System Performance</p>
+        <p className="text-[10px] font-semibold uppercase tracking-widest text-[#9d8a72] mb-4">API Latency</p>
         <div className="flex items-center justify-around">
-          <MetricGauge label="CPU Usage" value={34} unit="%" color="#196f5a" />
-          <MetricGauge label="Memory" value={58} unit="%" color="#2a7fa0" />
-          <MetricGauge label="API Response" value={72} unit="ms" color="#196f5a" />
-          <MetricGauge label="DB Pool" value={23} unit="%" color="#196f5a" />
-          <MetricGauge label="Cache Hit" value={94} unit="%" color="#196f5a" />
+          {apiLatencyMs === null
+            ? <span className="text-xs text-[#9d8a72]">Backend unreachable — no measurement</span>
+            : <MetricGauge label="/health round trip" value={apiLatencyMs} unit="ms" color={apiLatencyMs > 500 ? '#b45309' : '#196f5a'} />}
         </div>
       </Card>
 

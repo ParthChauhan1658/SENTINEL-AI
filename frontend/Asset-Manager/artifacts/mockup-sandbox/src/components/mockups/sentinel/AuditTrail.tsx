@@ -33,7 +33,7 @@ function actionBadges(e: AuditEntry) {
 }
 
 function succeeded(e: AuditEntry) {
-  return e.ems_dispatched || e.sms_sent || e.email_sent || e.fcm_sent || e.appointment_booked || e.shal_band === 'NOMINAL' || e.shal_band === 'WARNING'
+  return e.escalation_status === 'SUPPRESSED_COOLDOWN' || e.ems_dispatched || e.sms_sent || e.email_sent || e.fcm_sent || e.appointment_booked || e.shal_band === 'NOMINAL' || e.shal_band === 'WARNING'
 }
 
 // Vitals to display in expanded view
@@ -330,7 +330,7 @@ export function AuditTrail() {
                         {entry.differential_diagnoses.map((d, i) => (
                           <div key={i} className="rounded-xl border border-[#e4d8c4] bg-[#fdf8f0] p-3">
                             <div className="flex items-center gap-2 mb-1">
-                              <span className="text-xs font-semibold text-[#2c2016] flex-1">{d.dx}</span>
+                              <span className="text-xs font-semibold text-[#2c2016] flex-1">{d.diagnosis}</span>
                               <div className="w-20 h-1.5 rounded-full bg-[#e4d8c4] overflow-hidden">
                                 <div className="h-full rounded-full bg-[#196f5a]" style={{ width: `${d.probability * 100}%` }} />
                               </div>
@@ -338,7 +338,7 @@ export function AuditTrail() {
                                 {Math.round(d.probability * 100)}%
                               </span>
                             </div>
-                            <p className="text-[10px] text-[#9d8a72] leading-relaxed">{d.evidence}</p>
+                            <p className="text-[10px] text-[#9d8a72] leading-relaxed">{d.supporting_evidence?.join(' · ')}</p>
                           </div>
                         ))}
                       </div>
@@ -363,7 +363,7 @@ export function AuditTrail() {
                         </span>
                       )}
                       {!entry.ems_dispatched && !entry.sms_sent && !entry.email_sent && !entry.fcm_sent && !entry.appointment_booked && (
-                        <span className="px-2.5 py-1 rounded-xl text-[10px] font-semibold bg-[#e4d8c4] text-[#6b5840]">Internal Log Only</span>
+                        <span className="px-2.5 py-1 rounded-xl text-[10px] font-semibold bg-[#e4d8c4] text-[#6b5840]">{entry.escalation_status === 'SUPPRESSED_COOLDOWN' ? 'Suppressed (cooldown)' : 'Internal Log Only'}</span>
                       )}
                     </div>
                   </div>

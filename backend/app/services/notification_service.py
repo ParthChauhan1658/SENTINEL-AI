@@ -27,10 +27,21 @@ from app.core.constants import (
     TWILIO_FROM_NUMBER_ENV,
     TWILIO_MESSAGES_ENDPOINT,
 )
+from app.core.redis_client import RedisClient
 from app.models.assessment import RiskAssessment
 from app.models.escalation import ActionResult, ActionStatus
 from app.models.reasoning import DecisionSource, LLMReasoning
 from app.models.vitals import ProcessedReading
+from app.services.channels import EMAIL, FCM, SMS, VOICE, channel_disabled
+from app.services.config_service import ConfigService
+from app.services.contacts import (
+    EMAILS_ENV,
+    EMAILS_KEY,
+    NUMBERS_ENV,
+    NUMBERS_KEY,
+    env_contacts,
+    resolve_contacts,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -55,20 +66,27 @@ class NotificationService:
         resend_api_key: Optional[str] = None,
         emergency_contacts: Optional[list[str]] = None,
         emergency_emails: Optional[list[str]] = None,
+        redis_client: Optional[RedisClient] = None,
+        config_service: Optional[ConfigService] = None,
     ) -> None:
+        self._redis         = redis_client
+        self._config        = config_service
         self._twilio_sid    = twilio_account_sid   or os.getenv(TWILIO_ACCOUNT_SID_ENV, "")
         self._twilio_token  = twilio_auth_token    or os.getenv(TWILIO_AUTH_TOKEN_ENV, "")
         self._twilio_from   = twilio_from_number   or os.getenv(TWILIO_FROM_NUMBER_ENV, "")
         self._resend_key    = resend_api_key       or os.getenv(RESEND_API_KEY_ENV, "")
         self._resend_from   = os.getenv(RESEND_FROM_EMAIL_ENV, RESEND_FROM_EMAIL_DEFAULT)
-        self._contacts      = emergency_contacts   or [
-            n.strip() for n in os.getenv("EMERGENCY_CONTACT_NUMBERS", "").split(",")
-            if n.strip() and not n.strip().startswith("#")
-        ]
-        self._emails        = emergency_emails     or [
-            e.strip() for e in os.getenv("EMERGENCY_CONTACT_EMAILS", "").split(",")
-            if e.strip() and not e.strip().startswith("#")
-        ]
+        # Static contacts (injected or env). Redis additions are merged at send time.
+        self._base_contacts = emergency_contacts or env_contacts(NUMBERS_ENV)
+        self._base_emails   = emergency_emails   or env_contacts(EMAILS_ENV)
+
+    # ── Recipients ─────────────────────────────────────────────────────────────
+
+    async def phone_recipients(self) -> list[str]:
+        return await resolve_contacts(self._redis, self._base_contacts, NUMBERS_KEY)
+
+    async def email_recipients(self) -> list[str]:
+        return await resolve_contacts(self._redis, self._base_emails, EMAILS_KEY)
 
     # ── SMS ────────────────────────────────────────────────────────────────────
 
@@ -79,9 +97,14 @@ class NotificationService:
         reasoning: LLMReasoning,
     ) -> ActionResult:
         """Send SMS to all emergency contacts via Twilio REST API."""
+        if skipped := await channel_disabled(
+            self._config, processed.original.patient_id, SMS, "SMS"
+        ):
+            return skipped
         start = time.monotonic()
+        contacts = await self.phone_recipients()
 
-        if not self._contacts:
+        if not contacts:
             logger.warning("No emergency contacts configured — SMS skipped")
             return ActionResult(
                 action_type="SMS", status=ActionStatus.SKIPPED,
@@ -131,7 +154,7 @@ class NotificationService:
         url = f"{TWILIO_API_BASE}/{self._twilio_sid}{TWILIO_MESSAGES_ENDPOINT}"
         errors: list[str] = []
 
-        for contact in self._contacts:
+        for contact in contacts:
             try:
                 async with httpx.AsyncClient(timeout=10.0) as client:
                     resp = await client.post(
@@ -151,10 +174,10 @@ class NotificationService:
                 action_type="SMS", status=ActionStatus.FAILED,
                 latency_ms=latency, detail="; ".join(errors),
             )
-        logger.info("ACTION SMS → SUCCESS in %.0fms (%d recipients)", latency, len(self._contacts))
+        logger.info("ACTION SMS → SUCCESS in %.0fms (%d recipients)", latency, len(contacts))
         return ActionResult(
             action_type="SMS", status=ActionStatus.SUCCESS,
-            latency_ms=latency, detail=f"Sent to {len(self._contacts)} contact(s)",
+            latency_ms=latency, detail=f"Sent to {len(contacts)} contact(s)",
         )
 
     # ── Voice Call ─────────────────────────────────────────────────────────────
@@ -165,9 +188,14 @@ class NotificationService:
         assessment: RiskAssessment,
     ) -> ActionResult:
         """Place an automated voice call to all emergency contacts via Twilio SDK."""
+        if skipped := await channel_disabled(
+            self._config, processed.original.patient_id, VOICE, "CALL"
+        ):
+            return skipped
         start = time.monotonic()
+        contacts = await self.phone_recipients()
 
-        if not self._contacts:
+        if not contacts:
             logger.warning("No emergency contacts configured — voice call skipped")
             return ActionResult(
                 action_type="CALL", status=ActionStatus.SKIPPED,
@@ -201,7 +229,7 @@ class NotificationService:
         loop = asyncio.get_event_loop()
         errors: list[str] = []
 
-        for contact in self._contacts:
+        for contact in contacts:
             try:
                 await loop.run_in_executor(
                     None,
@@ -223,11 +251,11 @@ class NotificationService:
                 latency_ms=latency, detail="; ".join(errors),
             )
         logger.info(
-            "ACTION CALL → SUCCESS in %.0fms (%d recipients)", latency, len(self._contacts)
+            "ACTION CALL → SUCCESS in %.0fms (%d recipients)", latency, len(contacts)
         )
         return ActionResult(
             action_type="CALL", status=ActionStatus.SUCCESS,
-            latency_ms=latency, detail=f"Called {len(self._contacts)} contact(s)",
+            latency_ms=latency, detail=f"Called {len(contacts)} contact(s)",
         )
 
     # ── Email ──────────────────────────────────────────────────────────────────
@@ -238,10 +266,15 @@ class NotificationService:
         assessment: RiskAssessment,
         reasoning: LLMReasoning,
     ) -> ActionResult:
-        """Send HTML email to all emergency addresses via SendGrid REST API."""
+        """Send HTML email to all emergency addresses via Resend REST API."""
+        if skipped := await channel_disabled(
+            self._config, processed.original.patient_id, EMAIL, "EMAIL"
+        ):
+            return skipped
         start = time.monotonic()
+        emails = await self.email_recipients()
 
-        if not self._emails:
+        if not emails:
             logger.warning("No emergency emails configured — email skipped")
             return ActionResult(
                 action_type="EMAIL", status=ActionStatus.SKIPPED,
@@ -262,7 +295,7 @@ class NotificationService:
         html   = self._build_html_email(processed, assessment, reasoning)
 
         errors: list[str] = []
-        for recipient in self._emails:
+        for recipient in emails:
             payload = {
                 "from":    self._resend_from,
                 "to":      [recipient],
@@ -292,10 +325,10 @@ class NotificationService:
             )
 
         latency = (time.monotonic() - start) * 1000
-        logger.info("ACTION EMAIL → SUCCESS in %.0fms (%d recipients)", latency, len(self._emails))
+        logger.info("ACTION EMAIL → SUCCESS in %.0fms (%d recipients)", latency, len(emails))
         return ActionResult(
             action_type="EMAIL", status=ActionStatus.SUCCESS,
-            latency_ms=latency, detail=f"Sent to {len(self._emails)} address(es)",
+            latency_ms=latency, detail=f"Sent to {len(emails)} address(es)",
         )
 
     def _build_html_email(
@@ -388,6 +421,10 @@ class NotificationService:
         assessment: RiskAssessment,
     ) -> ActionResult:
         """Send FCM push notification via Firebase REST API."""
+        if skipped := await channel_disabled(
+            self._config, processed.original.patient_id, FCM, "FCM"
+        ):
+            return skipped
         start = time.monotonic()
 
         creds_json = os.getenv(FIREBASE_CREDENTIALS_JSON_ENV, "")
@@ -464,12 +501,16 @@ class NotificationService:
 
     async def _get_device_token(self, patient_id: str) -> Optional[str]:
         """Look up FCM device token from Redis (best-effort, no crash)."""
+        if self._redis is None:
+            logger.error("NotificationService has no Redis client — FCM tokens unavailable")
+            return None
         try:
-            from app.core.redis_client import redis_client as _rc
             key = FCM_DEVICE_TOKEN_KEY.format(patient_id=patient_id)
-            client = await _rc.get_client()
-            return await client.get(key)
-        except Exception:
+            client = await self._redis.get_client()
+            token = await client.get(key)
+            return token.decode() if isinstance(token, bytes) else token
+        except Exception as exc:
+            logger.warning("FCM token lookup failed for %s: %s", patient_id, exc)
             return None
 
     async def _get_fcm_access_token(self, creds_json: str) -> tuple[str, str]:

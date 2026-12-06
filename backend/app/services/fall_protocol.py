@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING
 
 from app.core.constants import (
     EMERGENCY_DISPATCHED_EVENT,
+    EMS_DISPATCHED_AT_KEY,
     FALL_ACKNOWLEDGED_KEY,
     FALL_ACKNOWLEDGED_TTL_SECONDS,
     FALL_CONFIRMED_AT_KEY,
@@ -75,6 +76,24 @@ class FallProtocol:
         Returns list of ActionResults for the audit log.
         """
         pid = processed.original.patient_id
+        rc = await self.redis.get_client()
+        started_at = time.time()
+        # An acknowledgement left over from an earlier fall must not silence this one.
+        await rc.delete(FALL_ACKNOWLEDGED_KEY.format(patient_id=pid))
+        try:
+            return await self._run(processed, assessment, reasoning, started_at)
+        finally:
+            for key_tpl in (FALL_STATE_KEY, FALL_POSSIBLE_AT_KEY, FALL_CONFIRMED_AT_KEY):
+                await rc.delete(key_tpl.format(patient_id=pid))
+
+    async def _run(
+        self,
+        processed: ProcessedReading,
+        assessment: RiskAssessment,
+        reasoning: LLMReasoning,
+        started_at: float,
+    ) -> list[ActionResult]:
+        pid = processed.original.patient_id
         actions: list[ActionResult] = []
 
         # ── Stage 1 — Motion monitoring window ────────────────────────────────
@@ -104,8 +123,6 @@ class FallProtocol:
             logger.info(
                 "FALL stage 1 — patient %s: motion detected → FALSE POSITIVE", pid
             )
-            await rc.delete(FALL_STATE_KEY.format(patient_id=pid))
-            await rc.delete(FALL_POSSIBLE_AT_KEY.format(patient_id=pid))
             await self.redis.publish_event(
                 f"actions:{pid}",
                 {"event": "FALL_FALSE_POSITIVE", "patient_id": pid},
@@ -162,6 +179,15 @@ class FallProtocol:
                     detail="Fall acknowledged by carer — EMS not dispatched",
                 )
             )
+        elif await self._ems_sent_since(pid, started_at):
+            actions.append(
+                ActionResult(
+                    action_type="EMS",
+                    status=ActionStatus.SKIPPED,
+                    latency_ms=0,
+                    detail="EMS already dispatched for this patient during the fall countdown",
+                )
+            )
         else:
             logger.warning(
                 "FALL stage 2 — patient %s: countdown expired → dispatching EMS", pid
@@ -176,10 +202,6 @@ class FallProtocol:
                     "reason": "FALL_UNACKNOWLEDGED",
                 },
             )
-
-        # Cleanup Redis state
-        for key_tpl in (FALL_STATE_KEY, FALL_POSSIBLE_AT_KEY, FALL_CONFIRMED_AT_KEY):
-            await rc.delete(key_tpl.format(patient_id=pid))
 
         return actions
 
@@ -204,6 +226,11 @@ class FallProtocol:
             {"event": "FALL_ACKNOWLEDGED", "patient_id": patient_id},
         )
         return True
+
+    async def _ems_sent_since(self, patient_id: str, since: float) -> bool:
+        rc = await self.redis.get_client()
+        raw = await rc.get(EMS_DISPATCHED_AT_KEY.format(patient_id=patient_id))
+        return raw is not None and float(raw) >= since
 
     # ── Internal polling helpers ───────────────────────────────────────────────
 

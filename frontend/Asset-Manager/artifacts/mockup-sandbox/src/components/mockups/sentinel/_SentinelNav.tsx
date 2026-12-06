@@ -3,6 +3,7 @@
  * Underscore prefix = excluded from mockupPreviewPlugin auto-routing.
  */
 import { useEffect, useState } from 'react'
+import { clearSession, getToken, redirectToLogin } from '../../../lib/sentinelApi'
 
 export interface SentinelUser {
   name: string
@@ -91,6 +92,7 @@ export function SentinelLayout({ children }: Props) {
   const [currentKey, setCurrentKey] = useState('')
 
   useEffect(() => {
+    if (!getToken()) { clearSession(); redirectToLogin(); return }
     setUser(getCurrentUser())
     const path = window.location.pathname
     const found = NAV_ITEMS.find(n => path.includes(n.key))
@@ -102,8 +104,8 @@ export function SentinelLayout({ children }: Props) {
   }
 
   function logout() {
-    localStorage.removeItem('sentinel_user')
-    window.location.href = `${BASE}/preview/sentinel/Login`
+    clearSession()
+    redirectToLogin()
   }
 
   function roleColor(role: string) {

@@ -108,3 +108,4 @@ class RiskAssessment(BaseModel):
     hold_log: Optional[HOLDLogEntry] = None    # populated if ELEVATED or WARNING
     xai_narrative: str                         # plain English scoring summary
     assessed_at: datetime
+    config_applied: str = "defaults"   # which configuration layers scored this reading

@@ -7,6 +7,7 @@ from __future__ import annotations
 import os
 from typing import AsyncGenerator
 
+from sqlalchemy import inspect, text
 from sqlalchemy.ext.asyncio import (
     AsyncSession,
     async_sessionmaker,
@@ -48,3 +49,22 @@ async def create_tables() -> None:
     from app.db import models as _models  # noqa: F401 — ensure models are registered
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
+        await conn.run_sync(add_missing_columns)
+
+
+# create_all() never alters existing tables, so columns added after a table was
+# first created are listed here and added in place (nullable, so old rows stay valid).
+_ADDED_COLUMNS: list[tuple[str, str, str]] = [
+    ("audit_log", "escalation_status", "VARCHAR(30)"),
+    ("audit_log", "config_applied", "VARCHAR(400)"),
+    ("audit_log", "escalation_id", "VARCHAR(36)"),
+]
+
+
+def add_missing_columns(sync_conn) -> None:
+    inspector = inspect(sync_conn)
+    for table, column, ddl_type in _ADDED_COLUMNS:
+        if not inspector.has_table(table):
+            continue
+        if column not in {c["name"] for c in inspector.get_columns(table)}:
+            sync_conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {column} {ddl_type}"))

@@ -26,10 +26,14 @@ from app.core.constants import (
     TWILIO_CALLS_ENDPOINT,
     TWILIO_FROM_NUMBER_ENV,
 )
+from app.core.redis_client import RedisClient
 from app.models.assessment import RiskAssessment
 from app.models.escalation import ActionResult, ActionStatus
 from app.models.reasoning import LLMReasoning
 from app.models.vitals import ProcessedReading
+from app.services.channels import EMS, VOICE, channel_disabled, is_enabled
+from app.services.config_service import ConfigService
+from app.services.contacts import NUMBERS_ENV, NUMBERS_KEY, env_contacts, resolve_contacts
 
 logger = logging.getLogger(__name__)
 
@@ -42,7 +46,11 @@ class EMSService:
         api_url: Optional[str] = None,
         timeout_seconds: float = EMS_TIMEOUT_SECONDS,
         max_retries: int = EMS_MAX_RETRIES,
+        redis_client: Optional[RedisClient] = None,
+        config_service: Optional[ConfigService] = None,
     ) -> None:
+        self._redis = redis_client
+        self._config = config_service
         self._api_url = api_url or os.getenv(EMS_API_URL_ENV, EMS_MOCK_URL)
         self._timeout = timeout_seconds
         self._max_retries = max_retries
@@ -57,6 +65,10 @@ class EMSService:
         Dispatch EMS with retry logic.
         Falls back to Twilio voice call if all HTTP attempts fail.
         """
+        if skipped := await channel_disabled(
+            self._config, processed.original.patient_id, EMS, "EMS"
+        ):
+            return skipped
         start = time.monotonic()
 
         # Mock path — no real EMS URL configured
@@ -132,16 +144,20 @@ class EMSService:
 
         # All attempts failed — trigger voice call fallback
         logger.error(
-            "EMS API failed after %d attempts — voice call fallback triggered",
+            "EMS API failed after %d attempts",
             self._max_retries,
         )
-        await self._voice_call_fallback(processed)
+        if await is_enabled(self._config, processed.original.patient_id, VOICE):
+            await self._voice_call_fallback(processed)
+            fallback = "Voice fallback triggered"
+        else:
+            fallback = "Voice fallback disabled by configuration"
         latency = (time.monotonic() - start) * 1000
         return ActionResult(
             action_type="EMS",
             status=ActionStatus.FAILED,
             latency_ms=latency,
-            detail=f"All {self._max_retries} attempts failed. Voice fallback triggered. Last: {last_exc}",
+            detail=f"All {self._max_retries} attempts failed. {fallback}. Last: {last_exc}",
             retry_count=self._max_retries,
         )
 
@@ -150,8 +166,7 @@ class EMSService:
         sid   = os.getenv(TWILIO_ACCOUNT_SID_ENV, "")
         token = os.getenv(TWILIO_AUTH_TOKEN_ENV, "")
         from_ = os.getenv(TWILIO_FROM_NUMBER_ENV, "")
-        to_   = os.getenv("EMERGENCY_CONTACT_NUMBERS", "").split(",")
-        to_   = [n.strip() for n in to_ if n.strip()]
+        to_   = await resolve_contacts(self._redis, env_contacts(NUMBERS_ENV), NUMBERS_KEY)
 
         if not all([sid, token, from_]) or not to_:
             logger.warning("Voice call fallback: Twilio not configured — skipping")

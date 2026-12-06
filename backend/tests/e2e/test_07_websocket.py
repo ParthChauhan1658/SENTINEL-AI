@@ -1,7 +1,7 @@
 """
 PART 8 — WebSocket tests.
 WS endpoint: /ws/vitals/{patient_id}
-No authentication required.
+Requires a bearer token (Admin/Technician) or the X-Ingest-Key header.
 """
 from __future__ import annotations
 
@@ -36,17 +36,17 @@ def _make_reading(patient_id: str, heart_rate: float = 72.0) -> dict:
     }
 
 
-def test_websocket_connection_accepted(ws_url):
-    """WebSocket connection accepted with no authentication."""
+def test_websocket_connection_accepted(ws_url, auth_headers):
+    """An authenticated WebSocket connection is accepted."""
     import websockets.sync.client as ws_sync
 
     uri = f"{ws_url}/ws/vitals/{WS_PATIENT}"
-    with ws_sync.connect(uri, open_timeout=5) as conn:
+    with ws_sync.connect(uri, open_timeout=5, additional_headers=auth_headers) as conn:
         assert conn is not None
         print(f"\nWebSocket connection to {uri}: OK")
 
 
-def test_websocket_reading_processed(ws_url, redis_client, silent_sepsis_reading):
+def test_websocket_reading_processed(ws_url, redis_client, silent_sepsis_reading, auth_headers):
     """Send a reading via WebSocket and verify Redis ring buffer is populated."""
     import websockets.sync.client as ws_sync
 
@@ -58,7 +58,7 @@ def test_websocket_reading_processed(ws_url, redis_client, silent_sepsis_reading
     }
 
     uri = f"{ws_url}/ws/vitals/{WS_PATIENT}"
-    with ws_sync.connect(uri, open_timeout=5) as conn:
+    with ws_sync.connect(uri, open_timeout=5, additional_headers=auth_headers) as conn:
         conn.send(json.dumps(reading))
         time.sleep(3)
 
@@ -68,12 +68,12 @@ def test_websocket_reading_processed(ws_url, redis_client, silent_sepsis_reading
     print("WebSocket reading processed: OK")
 
 
-def test_websocket_invalid_json_handled_gracefully(ws_url):
+def test_websocket_invalid_json_handled_gracefully(ws_url, auth_headers):
     """Server should send an error message back, not crash or close connection."""
     import websockets.sync.client as ws_sync
 
     uri = f"{ws_url}/ws/vitals/{WS_PATIENT}"
-    with ws_sync.connect(uri, open_timeout=5) as conn:
+    with ws_sync.connect(uri, open_timeout=5, additional_headers=auth_headers) as conn:
         conn.send("this is not json")
         # Try to receive a response with 2s timeout
         try:
@@ -87,14 +87,14 @@ def test_websocket_invalid_json_handled_gracefully(ws_url):
         print("Connection still open after invalid JSON: OK")
 
 
-def test_websocket_multiple_readings(ws_url, redis_client):
+def test_websocket_multiple_readings(ws_url, redis_client, auth_headers):
     """Send 5 readings via same WebSocket and verify window grows."""
     import websockets.sync.client as ws_sync
 
     heart_rates = [70.0, 72.0, 74.0, 76.0, 78.0]
     uri = f"{ws_url}/ws/vitals/{WS_PATIENT}"
 
-    with ws_sync.connect(uri, open_timeout=5) as conn:
+    with ws_sync.connect(uri, open_timeout=5, additional_headers=auth_headers) as conn:
         for hr in heart_rates:
             reading = _make_reading(WS_PATIENT, heart_rate=hr)
             conn.send(json.dumps(reading))
@@ -107,7 +107,7 @@ def test_websocket_multiple_readings(ws_url, redis_client):
 
 
 @pytest.mark.slow
-def test_websocket_heartbeat_watchdog(ws_url, redis_client):
+def test_websocket_heartbeat_watchdog(ws_url, redis_client, auth_headers):
     """
     Connect, send one reading, then wait 35 seconds without sending anything.
     Watchdog should fire and publish WEARABLE_DISCONNECTED event.
@@ -142,7 +142,7 @@ def test_websocket_heartbeat_watchdog(ws_url, redis_client):
     time.sleep(0.5)
 
     uri = f"{ws_url}/ws/vitals/{WS_PATIENT}"
-    with ws_sync.connect(uri, open_timeout=5) as conn:
+    with ws_sync.connect(uri, open_timeout=5, additional_headers=auth_headers) as conn:
         conn.send(json.dumps(_make_reading(WS_PATIENT)))
         time.sleep(35)  # silence — watchdog should fire
 

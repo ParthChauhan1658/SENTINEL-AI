@@ -11,9 +11,11 @@ import logging
 import os
 from pathlib import Path
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 
+from app.api.auth import require
+from app.core.security import Permission
 from app.services.simulator import SimulatorAlreadyRunning
 
 logger = logging.getLogger(__name__)
@@ -35,7 +37,7 @@ class SimulatorStopRequest(BaseModel):
     patient_id: str
 
 
-@router.post("/api/v1/simulator/start")
+@router.post("/api/v1/simulator/start", dependencies=[Depends(require(Permission.SIMULATOR_CONTROL))])
 async def start_simulator(req: SimulatorStartRequest, request: Request):
     simulator = request.app.state.simulator
     pipeline  = request.app.state.pipeline
@@ -68,13 +70,13 @@ async def start_simulator(req: SimulatorStartRequest, request: Request):
     }
 
 
-@router.post("/api/v1/simulator/stop")
+@router.post("/api/v1/simulator/stop", dependencies=[Depends(require(Permission.SIMULATOR_CONTROL))])
 async def stop_simulator(req: SimulatorStopRequest, request: Request):
     await request.app.state.simulator.stop(req.patient_id)
     return {"status": "stopped", "patient_id": req.patient_id}
 
 
-@router.get("/api/v1/simulator/status/{patient_id}")
+@router.get("/api/v1/simulator/status/{patient_id}", dependencies=[Depends(require(Permission.SIMULATOR_READ))])
 async def simulator_status(patient_id: str, request: Request):
     stats = request.app.state.simulator.get_stats(patient_id)
     if stats is None:

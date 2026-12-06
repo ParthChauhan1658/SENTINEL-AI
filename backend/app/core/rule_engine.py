@@ -12,7 +12,6 @@ from typing import Optional
 from app.core.constants import (
     MEWS_FLAG_THRESHOLD,
     QSOFA_BONUS,
-    QSOFA_THRESHOLD,
     SL1_NORMALISED_MAX,
     SL1_RAW_MAX,
     SL1_SUSTAINED_TICKS_MIN,
@@ -42,6 +41,7 @@ from app.models.assessment import (
     SL3Result,
     SL4Result,
 )
+from app.models.clinical_config import DEFAULT_CONFIG, ClinicalConfig
 
 logger = logging.getLogger(__name__)
 
@@ -51,70 +51,12 @@ TIER_B_VITALS = ["ecg_rhythm", "stress_score", "steps_per_hour", "activity_conte
 TIER_C_VITALS = ["sleep_efficiency", "deep_sleep_pct", "rem_pct", "ecg_qtc_ms"]
 
 
-# ── Sub-Layer 1 helpers ────────────────────────────────────────────────────────
-
-def _score_heart_rate(val: float) -> int:
-    if val <= 40 or val >= 131:
-        return 3
-    if 111 <= val <= 130:
-        return 2
-    if (41 <= val <= 50) or (91 <= val <= 110):
-        return 1
-    return 0  # 51–90
-
-
-def _score_respiratory_rate(val: float) -> int:
-    if val <= 8:
-        return 3
-    if val >= 25:
-        return 2
-    if (9 <= val <= 11) or (21 <= val <= 24):
-        return 1
-    return 0  # 12–20
-
-
-def _score_spo2(val: float) -> int:
-    if val <= 91:
-        return 3
-    if 92 <= val <= 93:
-        return 2
-    if 94 <= val <= 95:
-        return 1
-    return 0  # >= 96
-
-
-def _score_body_temperature(val: float) -> int:
-    if val <= 35.0:
-        return 3
-    if val >= 39.1:
-        return 2
-    if (35.1 <= val <= 36.0) or (38.1 <= val <= 39.0):
-        return 1
-    return 0  # 36.1–38.0
-
-
-def _score_hrv_ms(val: float) -> int:
-    if val < 25:
-        return 3
-    if 25 <= val <= 39:
-        return 2
-    if 40 <= val <= 54:
-        return 1
-    return 0  # >= 55
-
-
-_SCORERS = {
-    "heart_rate":       _score_heart_rate,
-    "respiratory_rate": _score_respiratory_rate,
-    "spo2":             _score_spo2,
-    "body_temperature": _score_body_temperature,
-    "hrv_ms":           _score_hrv_ms,
-}
-
+# ── Sub-Layer 1 ───────────────────────────────────────────────────────────────
 
 def compute_sl1(
     validated_vitals: dict[str, Optional[float]],
     window_data: dict[str, list[float]],
+    config: ClinicalConfig = DEFAULT_CONFIG,
 ) -> SL1Result:
     """
     Sub-Layer 1 — Individual vital scoring normalised to 40 pts.
@@ -131,7 +73,7 @@ def compute_sl1(
             logger.debug("SL1: %s is None — skipped", vital)
             continue
 
-        score = _SCORERS[vital](val)
+        score = config.score_vital(vital, val)
         weight = SL1_WEIGHTS[vital]
 
         # Sustained ticks rule: if window has >= SL1_SUSTAINED_TICKS_MIN entries,
@@ -139,7 +81,7 @@ def compute_sl1(
         window = window_data.get(vital, [])
         if len(window) >= SL1_SUSTAINED_TICKS_MIN:
             recent = window[-SL1_SUSTAINED_TICKS_MIN:]
-            sustained_scores = [_SCORERS[vital](v) for v in recent]
+            sustained_scores = [config.score_vital(vital, v) for v in recent]
             if all(s >= 1 for s in sustained_scores):
                 effective_score = score
             else:
@@ -181,6 +123,7 @@ def compute_sl1(
 def compute_sl3(
     validated_vitals: dict[str, Optional[float]],
     sl1_vital_scores: dict[str, int],
+    config: ClinicalConfig = DEFAULT_CONFIG,
 ) -> SL3Result:
     """
     Check all 6 named syndromes and compute qSOFA.
@@ -194,14 +137,18 @@ def compute_sl3(
     steps = validated_vitals.get("steps_per_hour")
     stress = validated_vitals.get("stress_score")
 
+    criteria = config.sl3_criteria
+    sirs, hypoxic, shock = criteria.sirs, criteria.hypoxic, criteria.shock
+    autonomic, resp, qsofa = criteria.autonomic, criteria.respiratory_failure, criteria.qsofa
+
     syndromes_fired: list[str] = []
     contributors: list[ScoreContributor] = []
     total_points: float = 0.0
 
     # ── SYNDROME 1: SIRS / Early Sepsis ──────────────────────────────────────
-    if (hr is not None and hr > 90
-            and temp is not None and temp > 38.0
-            and rr is not None and rr > 20):
+    if (hr is not None and hr > sirs.hr_gt
+            and temp is not None and temp > sirs.temp_gt
+            and rr is not None and rr > sirs.rr_gt):
         syndromes_fired.append("SIRS / Early Sepsis")
         total_points += SYNDROME_SIRS_BONUS
         contributors.append(ScoreContributor(
@@ -217,9 +164,9 @@ def compute_sl3(
 
     # ── SYNDROME 2: Hypoxic Episode ───────────────────────────────────────────
     motion_absent = (steps is None or steps == 0)
-    if (spo2 is not None and spo2 < 94
-            and hr is not None and hr > 95
-            and rr is not None and rr > 20
+    if (spo2 is not None and spo2 < hypoxic.spo2_lt
+            and hr is not None and hr > hypoxic.hr_gt
+            and rr is not None and rr > hypoxic.rr_gt
             and motion_absent):
         syndromes_fired.append("Hypoxic Episode")
         total_points += SYNDROME_HYPOXIC_BONUS
@@ -235,8 +182,8 @@ def compute_sl3(
         ))
 
     # ── SYNDROME 3: Distributive Shock ────────────────────────────────────────
-    if (hr is not None and hr > 100
-            and hrv is not None and hrv < 30):
+    if (hr is not None and hr > shock.hr_gt
+            and hrv is not None and hrv < shock.hrv_lt):
         syndromes_fired.append("Distributive Shock")
         total_points += SYNDROME_SHOCK_BONUS
         contributors.append(ScoreContributor(
@@ -251,9 +198,9 @@ def compute_sl3(
         ))
 
     # ── SYNDROME 4: Autonomic Collapse ────────────────────────────────────────
-    if (hrv is not None and hrv < 25
-            and hr is not None and hr > 100
-            and stress is not None and stress > 80):
+    if (hrv is not None and hrv < autonomic.hrv_lt
+            and hr is not None and hr > autonomic.hr_gt
+            and stress is not None and stress > autonomic.stress_gt):
         syndromes_fired.append("Autonomic Collapse")
         total_points += SYNDROME_AUTONOMIC_COLLAPSE_BONUS
         contributors.append(ScoreContributor(
@@ -269,8 +216,8 @@ def compute_sl3(
 
     # ── SYNDROME 5: Respiratory Failure ───────────────────────────────────────
     resp_failure = False
-    if spo2 is not None and spo2 <= 91 and rr is not None:
-        if rr >= 25 or rr <= 8:
+    if spo2 is not None and spo2 <= resp.spo2_lte and rr is not None:
+        if rr >= resp.rr_gte or rr <= resp.rr_lte:
             resp_failure = True
     if resp_failure:
         syndromes_fired.append("Respiratory Failure")
@@ -288,7 +235,7 @@ def compute_sl3(
 
     # ── SYNDROME 6: Multi-System Stress ───────────────────────────────────────
     abnormal_count = sum(1 for v in TIER_A_VITALS if sl1_vital_scores.get(v, 0) >= 1)
-    if abnormal_count >= 4:
+    if abnormal_count >= criteria.multi_system.min_abnormal_vitals:
         syndromes_fired.append("Multi-System Stress")
         total_points += SYNDROME_MULTI_SYSTEM_BONUS
         contributors.append(ScoreContributor(
@@ -306,22 +253,28 @@ def compute_sl3(
     qsofa_score = 0
     qsofa_criteria_met: list[str] = []
 
-    # Criterion 1 — RR >= 22
-    if rr is not None and rr >= 22:
+    # Criterion 1 — raised respiratory rate
+    if rr is not None and rr >= qsofa.rr_gte:
         qsofa_score += 1
-        qsofa_criteria_met.append("qSOFA: RR >= 22 /min")
+        qsofa_criteria_met.append(f"qSOFA: RR >= {qsofa.rr_gte:g} /min")
 
-    # Criterion 2 — HRV < 30 as circulatory proxy for low systolic BP
-    if hrv is not None and hrv < 30:
+    # Criterion 2 — low HRV as circulatory proxy for low systolic BP
+    if hrv is not None and hrv < qsofa.hrv_lt:
         qsofa_score += 1
-        qsofa_criteria_met.append("qSOFA: HRV < 30 ms (circulatory compromise proxy)")
+        qsofa_criteria_met.append(
+            f"qSOFA: HRV < {qsofa.hrv_lt:g} ms (circulatory compromise proxy)"
+        )
 
-    # Criterion 3 — altered mentation proxy: HRV < 25 AND stress > 85
-    if hrv is not None and hrv < 25 and stress is not None and stress > 85:
+    # Criterion 3 — altered mentation proxy: very low HRV AND very high stress
+    if (hrv is not None and hrv < qsofa.mentation_hrv_lt
+            and stress is not None and stress > qsofa.mentation_stress_gt):
         qsofa_score += 1
-        qsofa_criteria_met.append("qSOFA: HRV < 25 ms AND stress > 85 (altered mentation proxy)")
+        qsofa_criteria_met.append(
+            f"qSOFA: HRV < {qsofa.mentation_hrv_lt:g} ms AND stress > "
+            f"{qsofa.mentation_stress_gt:g} (altered mentation proxy)"
+        )
 
-    if qsofa_score >= QSOFA_THRESHOLD:
+    if qsofa_score >= qsofa.min_score:
         total_points += QSOFA_BONUS
         contributors.append(ScoreContributor(
             source="qSOFA Sepsis Risk Bonus (SL3)",

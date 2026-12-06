@@ -12,6 +12,7 @@ sqlalchemy[asyncio]
 asyncpg
 alembic
 redis[asyncio]
+PyJWT>=2.8
 cryptography
 numpy
 pandas

@@ -68,6 +68,16 @@ class AuditRepository:
             )
             return list(result.scalars().all())
 
+    async def get_by_escalation_id(self, escalation_id: str) -> list[AuditLogEntry]:
+        """Every audit row of one incident, oldest first."""
+        async with self._session_factory() as session:
+            result = await session.execute(
+                select(AuditLogEntry)
+                .where(AuditLogEntry.escalation_id == escalation_id)
+                .order_by(AuditLogEntry.id)
+            )
+            return list(result.scalars().all())
+
     async def get_by_id(self, entry_id: int) -> AuditLogEntry | None:
         """Retrieve a single AuditLogEntry by primary key."""
         async with self._session_factory() as session:
@@ -118,6 +128,14 @@ class AuditRepository:
 
         return AuditLogEntry(
             patient_id=reasoning.patient_id,
+            escalation_id=escalation_result.escalation_id,
+            config_applied=assessment.config_applied[:400],
+            escalation_status=(
+                ActionStatus.SUPPRESSED_COOLDOWN.value
+                if any(a.status == ActionStatus.SUPPRESSED_COOLDOWN for a in actions)
+                else "EMS_FOLLOW_UP" if escalation_result.follow_up
+                else "DISPATCHED"
+            ),
             session_id=reasoning.session_id,
             reading_id=reasoning.reading_id,
             escalated_at=datetime.now(timezone.utc),

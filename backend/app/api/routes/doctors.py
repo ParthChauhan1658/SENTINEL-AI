@@ -13,11 +13,14 @@ import time
 from typing import Optional
 
 import httpx
-from fastapi import APIRouter, Query, Request
+from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import JSONResponse
 
+from app.api.auth import require
+from app.core.security import Permission
+
 logger = logging.getLogger(__name__)
-router = APIRouter()
+router = APIRouter(dependencies=[Depends(require(Permission.FACILITIES_READ))])
 
 _SERP_API_KEY_ENV = "SERP_API_KEY"
 _SERP_BASE_URL    = "https://serpapi.com/search"
@@ -187,7 +190,12 @@ async def nearby_doctors(
         out body;
         """
         try:
-            async with httpx.AsyncClient(timeout=30.0) as http:
+            # NOTE: Overpass returns 406 for requests without an identifying
+            # User-Agent — httpx's default "python-httpx/x" is blocked.
+            async with httpx.AsyncClient(
+                timeout=30.0,
+                headers={"User-Agent": "SENTINEL/1.0 (clinical-escalation-demo)"},
+            ) as http:
                 osm_resp = await http.post(_OVERPASS_URL, data={"data": overpass_query})
                 osm_resp.raise_for_status()
                 elements = osm_resp.json().get("elements", [])

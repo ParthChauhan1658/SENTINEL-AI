@@ -65,8 +65,8 @@ class LocationSnapshot(BaseModel):
 
 class VitalReading(BaseModel):
     """
-    Raw input model — direct mapping from one CSV row.
-    Internal field names differ from CSV column names (see simulator._map_row for mapping).
+    SENTINEL's canonical reading. Every source is converted into this shape by an
+    adapter in app/ingestion (CSV column mapping: ingestion/csv_row.py).
     """
     model_config = ConfigDict(populate_by_name=True)
 

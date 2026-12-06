@@ -24,6 +24,8 @@ from app.models.assessment import RiskAssessment
 from app.models.escalation import ActionResult, ActionStatus
 from app.models.reasoning import LLMReasoning
 from app.models.vitals import ProcessedReading
+from app.services.channels import CALENDLY, channel_disabled
+from app.services.config_service import ConfigService
 
 logger = logging.getLogger(__name__)
 
@@ -35,7 +37,9 @@ class AppointmentService:
         self,
         api_token: Optional[str] = None,
         event_type_uri: Optional[str] = None,
+        config_service: Optional[ConfigService] = None,
     ) -> None:
+        self._config        = config_service
         self._api_token     = api_token or os.getenv(CALENDLY_API_TOKEN_ENV, "")
         self._event_type_uri = event_type_uri or os.getenv(CALENDLY_EVENT_TYPE_URI_ENV, "")
 
@@ -46,6 +50,10 @@ class AppointmentService:
         reasoning: LLMReasoning,
     ) -> ActionResult:
         """Create a Calendly scheduling link for a HIGH-band patient."""
+        if skipped := await channel_disabled(
+            self._config, processed.original.patient_id, CALENDLY, "APPOINTMENT"
+        ):
+            return skipped
         start = time.monotonic()
 
         if not self._api_token:

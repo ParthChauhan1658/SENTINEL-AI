@@ -180,6 +180,7 @@ function XAIDrawer({ entry, onClose }: { entry: AuditEntry; onClose: () => void 
   if (entry.email_sent)          actionsTaken.push({ label: 'Email Notification', detail: 'Detailed SHAL report sent to responsible consultant' })
   if (entry.fcm_sent)            actionsTaken.push({ label: 'Push Notification', detail: 'Mobile push sent to nursing station app' })
   if (entry.appointment_booked)  actionsTaken.push({ label: 'Appointment Booked', detail: `Booking ID: ${entry.appointment_id ?? 'scheduled'}` })
+  if (entry.escalation_status === 'SUPPRESSED_COOLDOWN') actionsTaken.push({ label: 'Suppressed', detail: 'Repeat escalation withheld — alert already sent within the cooldown window' })
   if (actionsTaken.length === 0) actionsTaken.push({ label: 'Logged Only', detail: 'Score below escalation threshold — internal record only' })
 
   // Approximate SHAL layer breakdown from available real data
@@ -371,7 +372,7 @@ function XAIDrawer({ entry, onClose }: { entry: AuditEntry; onClose: () => void 
                 {entry.differential_diagnoses.map((d, i) => (
                   <div key={i} className="rounded-xl border border-[#ddd0b6] bg-[#fdfaf2] p-3">
                     <div className="flex items-center gap-2 mb-1.5">
-                      <span className="text-xs font-semibold text-[#271a0c] flex-1">{d.dx}</span>
+                      <span className="text-xs font-semibold text-[#271a0c] flex-1">{d.diagnosis}</span>
                       <div className="flex items-center gap-1.5">
                         <div className="w-16 h-1.5 rounded-full bg-[#e5d9c3] overflow-hidden">
                           <div className="h-full rounded-full bg-[#1a6b58]" style={{ width: `${d.probability * 100}%` }} />
@@ -379,7 +380,7 @@ function XAIDrawer({ entry, onClose }: { entry: AuditEntry; onClose: () => void 
                         <span className="text-[10px] font-mono font-bold text-[#1a6b58] w-8 text-right">{Math.round(d.probability * 100)}%</span>
                       </div>
                     </div>
-                    <p className="text-[10px] text-[#9b8768] leading-relaxed">{d.evidence}</p>
+                    <p className="text-[10px] text-[#9b8768] leading-relaxed">{d.supporting_evidence?.join(' · ')}</p>
                   </div>
                 ))}
               </div>
@@ -434,6 +435,7 @@ function DecisionLog({ entries, onSelect }: { entries: AuditEntry[]; onSelect: (
   }
 
   function actionBadge(e: AuditEntry) {
+    if (e.escalation_status === 'SUPPRESSED_COOLDOWN') return 'COOLDOWN'
     const acts: string[] = []
     if (e.ems_dispatched)     acts.push('EMS')
     if (e.sms_sent)           acts.push('SMS')
@@ -1003,7 +1005,7 @@ export function Dashboard() {
                 <div className="space-y-2">
                   {liveDiffs.map((d,i)=>(
                     <div key={i} className="flex items-center gap-2">
-                      <span className="flex-1 text-[10px] text-[#271a0c] truncate">{d.dx}</span>
+                      <span className="flex-1 text-[10px] text-[#271a0c] truncate">{d.diagnosis}</span>
                       <div className="w-20 h-1.5 rounded-full bg-[#e5d9c3] overflow-hidden">
                         <div className="h-full rounded-full bg-[#1a6b58]" style={{width:`${d.probability*100}%`, transition:'width 0.9s ease'}}/>
                       </div>

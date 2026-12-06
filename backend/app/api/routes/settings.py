@@ -8,23 +8,28 @@ import logging
 import os
 
 import httpx
-from fastapi import APIRouter, Request
-from pydantic import BaseModel
+from fastapi import APIRouter, Depends, HTTPException, Request
+from pydantic import BaseModel, Field
 from typing import Optional
+
+from app.api.auth import require
+from app.core.constants import FCM_DEVICE_TOKEN_KEY
+from app.core.security import Permission
+from app.services.channels import CALENDLY, is_enabled
+from app.services.contacts import (
+    EMAILS_ENV,
+    EMAILS_KEY,
+    NUMBERS_ENV,
+    NUMBERS_KEY,
+    env_contacts,
+    resolve_contacts,
+)
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/v1/settings", tags=["settings"])
 
-_REDIS_NUMBERS_KEY = "sentinel:emergency_numbers"
-_REDIS_EMAILS_KEY  = "sentinel:emergency_emails"
-
-
-# ── helpers ────────────────────────────────────────────────────────────────────
-
-async def _redis_list(redis, key: str) -> list[str]:
-    client = await redis.get_client()
-    items  = await client.lrange(key, 0, -1)
-    return [item.decode() if isinstance(item, bytes) else item for item in items]
+_REDIS_NUMBERS_KEY = NUMBERS_KEY
+_REDIS_EMAILS_KEY  = EMAILS_KEY
 
 
 # ── models ─────────────────────────────────────────────────────────────────────
@@ -55,28 +60,17 @@ class BookAppointmentRequest(BaseModel):
 
 # ── contacts ───────────────────────────────────────────────────────────────────
 
-@router.get("/contacts")
+@router.get("/contacts", dependencies=[Depends(require(Permission.CONTACTS_READ))])
 async def get_contacts(request: Request):
     """Return all emergency contacts (env vars + Redis additions)."""
     redis = request.app.state.redis_client
-    redis_numbers = await _redis_list(redis, _REDIS_NUMBERS_KEY)
-    redis_emails  = await _redis_list(redis, _REDIS_EMAILS_KEY)
-
-    env_numbers = [
-        n.strip() for n in os.getenv("EMERGENCY_CONTACT_NUMBERS", "").split(",")
-        if n.strip() and not n.strip().startswith("#")
-    ]
-    env_emails = [
-        e.strip() for e in os.getenv("EMERGENCY_CONTACT_EMAILS", "").split(",")
-        if e.strip() and not e.strip().startswith("#")
-    ]
-
-    all_numbers = list(dict.fromkeys(env_numbers + redis_numbers))
-    all_emails  = list(dict.fromkeys(env_emails + redis_emails))
-    return {"numbers": all_numbers, "emails": all_emails}
+    return {
+        "numbers": await resolve_contacts(redis, env_contacts(NUMBERS_ENV), NUMBERS_KEY),
+        "emails":  await resolve_contacts(redis, env_contacts(EMAILS_ENV), EMAILS_KEY),
+    }
 
 
-@router.post("/contacts/number")
+@router.post("/contacts/number", dependencies=[Depends(require(Permission.CONTACTS_WRITE))])
 async def add_number(request: Request, body: ContactRequest):
     number = body.value.strip()
     if not number:
@@ -88,7 +82,7 @@ async def add_number(request: Request, body: ContactRequest):
     return {"status": "added", "value": number}
 
 
-@router.delete("/contacts/number")
+@router.delete("/contacts/number", dependencies=[Depends(require(Permission.CONTACTS_WRITE))])
 async def remove_number(request: Request, body: ContactRequest):
     redis  = request.app.state.redis_client
     client = await redis.get_client()
@@ -96,7 +90,7 @@ async def remove_number(request: Request, body: ContactRequest):
     return {"status": "removed"}
 
 
-@router.post("/contacts/email")
+@router.post("/contacts/email", dependencies=[Depends(require(Permission.CONTACTS_WRITE))])
 async def add_email(request: Request, body: ContactRequest):
     email  = body.value.strip()
     if not email:
@@ -108,7 +102,7 @@ async def add_email(request: Request, body: ContactRequest):
     return {"status": "added", "value": email}
 
 
-@router.delete("/contacts/email")
+@router.delete("/contacts/email", dependencies=[Depends(require(Permission.CONTACTS_WRITE))])
 async def remove_email(request: Request, body: ContactRequest):
     redis  = request.app.state.redis_client
     client = await redis.get_client()
@@ -116,9 +110,28 @@ async def remove_email(request: Request, body: ContactRequest):
     return {"status": "removed"}
 
 
+# ── push notification device tokens ───────────────────────────────────────────
+
+class FcmTokenRequest(BaseModel):
+    patient_id: str = Field(min_length=1, max_length=100, pattern=r"^[A-Za-z0-9_.\-]+$")
+    device_token: str = Field(min_length=1, max_length=4096)
+
+
+@router.post("/fcm-token", dependencies=[Depends(require(Permission.DEVICE_REGISTER))])
+async def register_fcm_token(request: Request, body: FcmTokenRequest):
+    """Register (or replace) the push-notification device token for a patient."""
+    token = body.device_token.strip()
+    if not token:
+        raise HTTPException(status_code=422, detail="device_token must not be blank")
+    client = await request.app.state.redis_client.get_client()
+    await client.set(FCM_DEVICE_TOKEN_KEY.format(patient_id=body.patient_id), token)
+    logger.info("FCM device token registered for patient %s", body.patient_id)
+    return {"status": "registered", "patient_id": body.patient_id}
+
+
 # ── test notifications ─────────────────────────────────────────────────────────
 
-@router.post("/test-sms")
+@router.post("/test-sms", dependencies=[Depends(require(Permission.NOTIFICATION_TEST))])
 async def test_sms(body: TestSmsRequest):
     """Send a test SMS to the given number via Twilio."""
     from app.core.constants import (
@@ -158,7 +171,7 @@ async def test_sms(body: TestSmsRequest):
         return {"status": "error", "detail": str(exc)}
 
 
-@router.post("/test-email")
+@router.post("/test-email", dependencies=[Depends(require(Permission.NOTIFICATION_TEST))])
 async def test_email(body: TestEmailRequest):
     """Send a test email to the given address via Resend."""
     from app.core.constants import RESEND_API_KEY_ENV, RESEND_API_URL, RESEND_FROM_EMAIL_ENV, RESEND_FROM_EMAIL_DEFAULT
@@ -208,9 +221,12 @@ async def test_email(body: TestEmailRequest):
 
 # ── manual appointment ─────────────────────────────────────────────────────────
 
-@router.post("/book-appointment")
-async def book_appointment(body: BookAppointmentRequest):
+@router.post("/book-appointment", dependencies=[Depends(require(Permission.APPOINTMENT_BOOK))])
+async def book_appointment(request: Request, body: BookAppointmentRequest):
     """Create a Calendly scheduling link and return the booking URL to the caller."""
+    config_service = getattr(request.app.state, "config_service", None)
+    if not await is_enabled(config_service, body.patient_id, CALENDLY):
+        return {"status": "error", "detail": "Calendly is disabled for this patient by configuration"}
     from urllib.parse import quote
     from app.core.constants import CALENDLY_API_TOKEN_ENV, CALENDLY_EVENT_TYPE_URI_ENV, CALENDLY_API_BASE
 
@@ -269,7 +285,7 @@ async def book_appointment(body: BookAppointmentRequest):
 
 # ── Calendly event types ────────────────────────────────────────────────────────
 
-@router.get("/calendly-event-types")
+@router.get("/calendly-event-types", dependencies=[Depends(require(Permission.APPOINTMENT_BOOK))])
 async def get_calendly_event_types():
     """Fetch active event types from Calendly — used by frontend appointment picker."""
     from app.core.constants import CALENDLY_API_TOKEN_ENV, CALENDLY_API_BASE

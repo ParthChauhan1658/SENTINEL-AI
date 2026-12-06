@@ -31,6 +31,10 @@ export default defineConfig({
       deny: ["**/.*"],
     },
     proxy: {
+      "/health": {
+        target: "http://localhost:8000",
+        changeOrigin: true,
+      },
       "/api": {
         target: "http://localhost:8000",
         changeOrigin: true,

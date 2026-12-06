@@ -1,66 +1,38 @@
 import { useState, useEffect } from 'react'
-
-function cx(...c: (string | false | undefined | null)[]) {
-  return c.filter(Boolean).join(' ')
-}
+import { getToken, login } from '../../../lib/sentinelApi'
 
 const BASE = import.meta.env.BASE_URL?.replace(/\/$/, '') || ''
-const ROLES = ['Doctor', 'Nurse', 'Admin', 'Technician']
-
-function saveUser(name: string, email: string, role: string) {
-  localStorage.setItem('sentinel_user', JSON.stringify({ name, email, role }))
-}
 
 function redirectToDashboard() {
   window.location.href = `${BASE}/preview/sentinel/Dashboard`
 }
 
 export function Login() {
-  const [mode, setMode]       = useState<'login' | 'signup'>('login')
-  const [name, setName]       = useState('')
   const [email, setEmail]     = useState('')
   const [password, setPass]   = useState('')
-  const [role, setRole]       = useState('Doctor')
   const [error, setError]     = useState('')
   const [loading, setLoading] = useState(false)
 
   // If already logged in, redirect
   useEffect(() => {
-    try {
-      const raw = localStorage.getItem('sentinel_user')
-      if (raw) { JSON.parse(raw); redirectToDashboard() }
-    } catch { /* ignore */ }
+    if (getToken()) redirectToDashboard()
   }, [])
 
-  function handleSubmit(e: React.FormEvent) {
+  async function handleSubmit(e: React.FormEvent) {
     e.preventDefault()
     setError('')
 
     if (!email.trim()) { setError('Email is required'); return }
-    if (!password.trim()) { setError('Password is required'); return }
+    if (!password) { setError('Password is required'); return }
 
-    if (mode === 'signup') {
-      if (!name.trim()) { setError('Full name is required'); return }
-      if (password.length < 6) { setError('Password must be at least 6 characters'); return }
-      saveUser(name.trim(), email.trim(), role)
-      redirectToDashboard()
-      return
-    }
-
-    // Login — accept any email/password (demo mode, no real auth backend)
     setLoading(true)
-    setTimeout(() => {
-      const displayName = email.split('@')[0]
-        .replace(/[._-]/g, ' ')
-        .replace(/\b\w/g, c => c.toUpperCase())
-      saveUser(displayName, email.trim(), 'Doctor')
+    try {
+      await login(email.trim(), password)
       redirectToDashboard()
-    }, 600)
-  }
-
-  function demoLogin() {
-    saveUser('Dr. Parth Joshi', 'parth@sentinel.local', 'Doctor')
-    redirectToDashboard()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Sign-in failed')
+      setLoading(false)
+    }
   }
 
   return (
@@ -119,46 +91,10 @@ export function Login() {
             <span className="font-black text-[#271a0c] tracking-wider">SENTINEL</span>
           </div>
 
-          <h2 className="text-2xl font-black text-[#271a0c] mb-1">
-            {mode === 'login' ? 'Welcome back' : 'Create account'}
-          </h2>
-          <p className="text-sm text-[#9b8768] mb-7">
-            {mode === 'login'
-              ? 'Sign in to the SENTINEL clinical dashboard'
-              : 'Register to access the SENTINEL platform'}
-          </p>
-
-          {/* Mode tabs */}
-          <div className="flex rounded-xl border border-[#ddd0b6] bg-[#f0e6d0] p-1 mb-6">
-            {(['login', 'signup'] as const).map(m => (
-              <button
-                key={m}
-                onClick={() => { setMode(m); setError('') }}
-                className={cx(
-                  'flex-1 py-2 rounded-lg text-sm font-semibold transition-all',
-                  mode === m ? 'bg-[#fdfaf2] text-[#271a0c] shadow-sm border border-[#ddd0b6]' : 'text-[#9b8768] hover:text-[#6b5438]'
-                )}
-              >
-                {m === 'login' ? 'Sign In' : 'Sign Up'}
-              </button>
-            ))}
-          </div>
+          <h2 className="text-2xl font-black text-[#271a0c] mb-1">Welcome back</h2>
+          <p className="text-sm text-[#9b8768] mb-7">Sign in to the SENTINEL clinical dashboard</p>
 
           <form onSubmit={handleSubmit} className="space-y-4">
-
-            {/* Name (signup only) */}
-            {mode === 'signup' && (
-              <div>
-                <label className="block text-[10px] font-bold uppercase tracking-widest text-[#9b8768] mb-1.5">Full Name</label>
-                <input
-                  type="text"
-                  value={name}
-                  onChange={e => setName(e.target.value)}
-                  placeholder="Dr. Jane Smith"
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-[#ddd0b6] bg-[#fdfaf2] text-sm text-[#271a0c] placeholder:text-[#9b8768] focus:outline-none focus:border-[#1a6b5880] transition-colors"
-                />
-              </div>
-            )}
 
             {/* Email */}
             <div>
@@ -184,20 +120,6 @@ export function Login() {
               />
             </div>
 
-            {/* Role (signup only) */}
-            {mode === 'signup' && (
-              <div>
-                <label className="block text-[10px] font-bold uppercase tracking-widest text-[#9b8768] mb-1.5">Role</label>
-                <select
-                  value={role}
-                  onChange={e => setRole(e.target.value)}
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-[#ddd0b6] bg-[#fdfaf2] text-sm text-[#271a0c] focus:outline-none focus:border-[#1a6b5880] transition-colors"
-                >
-                  {ROLES.map(r => <option key={r} value={r}>{r}</option>)}
-                </select>
-              </div>
-            )}
-
             {/* Error */}
             {error && (
               <div className="flex items-center gap-2 px-3.5 py-2.5 rounded-xl bg-[#f9eeec] border border-[#a8291e30]">
@@ -214,31 +136,13 @@ export function Login() {
               disabled={loading}
               className="w-full py-3 rounded-xl bg-[#1a6b58] text-white text-sm font-bold hover:bg-[#155a49] transition-colors disabled:opacity-60 mt-2"
             >
-              {loading ? 'Signing in…' : mode === 'login' ? 'Sign In' : 'Create Account'}
+              {loading ? 'Signing in…' : 'Sign In'}
             </button>
 
           </form>
 
-          {/* Demo access */}
-          <div className="mt-4">
-            <div className="relative flex items-center gap-3 my-4">
-              <div className="flex-1 h-px bg-[#ddd0b6]"/>
-              <span className="text-[10px] text-[#9b8768] font-semibold uppercase tracking-widest">or</span>
-              <div className="flex-1 h-px bg-[#ddd0b6]"/>
-            </div>
-            <button
-              onClick={demoLogin}
-              className="w-full py-2.5 rounded-xl border border-[#ddd0b6] bg-[#f0e6d0] text-[#6b5438] text-sm font-semibold hover:bg-[#e5d9c3] transition-colors flex items-center justify-center gap-2"
-            >
-              <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                <path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/>
-              </svg>
-              Demo Access — Dr. Parth Joshi
-            </button>
-          </div>
-
           <p className="text-center text-[10px] text-[#9b8768] mt-6">
-            SENTINEL v1.0 · Clinical Escalation Agent · Demo build
+            SENTINEL v1.0 · Clinical Escalation Agent · Accounts are issued by your administrator
           </p>
         </div>
       </div>

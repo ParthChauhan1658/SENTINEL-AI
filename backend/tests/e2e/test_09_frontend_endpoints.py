@@ -82,11 +82,11 @@ def test_fall_acknowledge_endpoint(http_client, base_url):
         print("\nFall acknowledge 404 — no active fall in progress (acceptable)")
 
 
-def test_websocket_endpoint_accessible(ws_url):
+def test_websocket_endpoint_accessible(ws_url, auth_headers):
     import websockets.sync.client as ws_sync
 
     uri = f"{ws_url}/ws/vitals/probe_test"
-    with ws_sync.connect(uri, open_timeout=5) as conn:
+    with ws_sync.connect(uri, open_timeout=5, additional_headers=auth_headers) as conn:
         assert conn is not None
     print("\nWebSocket endpoint: accessible")
 
@@ -103,7 +103,7 @@ def test_cors_headers_present(http_client, base_url):
     )
     cors_val = headers["access-control-allow-origin"]
     print(f"\nCORS header: {cors_val}")
-    assert cors_val in ("*", "http://localhost:3000"), (
+    assert cors_val == "http://localhost:3000", (
         f"CORS value {cors_val!r} won't allow localhost:3000"
     )
 

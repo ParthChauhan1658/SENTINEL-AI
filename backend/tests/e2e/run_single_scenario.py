@@ -43,6 +43,22 @@ def print_result(label: str, value, ok: bool = True) -> None:
     print(f"  {icon}  {label}: {value}")
 
 
+def login() -> dict:
+    """Authenticate with the bootstrap Admin credentials from the environment."""
+    resp = httpx.post(
+        f"{BASE_URL}/api/v1/auth/login",
+        json={
+            "email": os.getenv("SENTINEL_ADMIN_EMAIL", ""),
+            "password": os.getenv("SENTINEL_ADMIN_PASSWORD", ""),
+        },
+        timeout=10.0,
+    )
+    if resp.status_code != 200:
+        print("  ✗  Login failed — set SENTINEL_ADMIN_EMAIL and SENTINEL_ADMIN_PASSWORD")
+        sys.exit(1)
+    return {"Authorization": f"Bearer {resp.json()['access_token']}"}
+
+
 def main() -> None:
     print("\nSENTINEL Silent Sepsis Scenario Test")
     print(f"Patient ID: {PATIENT_ID}")
@@ -63,10 +79,11 @@ def main() -> None:
         sys.exit(1)
 
     r = _redis.from_url(REDIS_URL, decode_responses=True)
+    headers = login()
 
     # Step 1 — Health check
     print_section("Step 1 — Health Check")
-    with httpx.Client() as client:
+    with httpx.Client(headers=headers) as client:
         resp = client.get(f"{BASE_URL}/health")
         health = resp.json()
         print_result("Status", health.get("status"))
@@ -113,7 +130,7 @@ def main() -> None:
     }
 
     start = time.monotonic()
-    with httpx.Client() as client:
+    with httpx.Client(headers=headers) as client:
         resp = client.post(f"{BASE_URL}/api/v1/vitals/ingest", json=reading)
     latency = (time.monotonic() - start) * 1000
 
@@ -175,7 +192,7 @@ def main() -> None:
 
     # Step 6 — Check audit log
     print_section("Step 6 — Audit Log")
-    with httpx.Client() as client:
+    with httpx.Client(headers=headers) as client:
         resp = client.get(
             f"{BASE_URL}/api/v1/audit/patient/{PATIENT_ID}/latest"
         )
