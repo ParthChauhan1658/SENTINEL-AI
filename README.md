@@ -2,43 +2,60 @@
 
 > **Hackanova 5.0 · The Three Hackeeters**
 
+![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white) ![FastAPI](https://img.shields.io/badge/FastAPI-API-009688?logo=fastapi&logoColor=white) ![React](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=black) ![TypeScript](https://img.shields.io/badge/TypeScript-5.9-3178C6?logo=typescript&logoColor=white) ![License](https://img.shields.io/badge/License-All%20rights%20reserved-lightgrey)
+
 SENTINEL is a real-time clinical escalation prototype. It ingests patient vital signs (from a CSV replay, REST or WebSocket), validates them, scores them with a five-sublayer risk engine, asks a large language model to reason about high-risk cases, and then acts on its own: SMS, voice call, email, push notification, EMS dispatch, appointment link, or a fall protocol. Escalations are written to a PostgreSQL audit log and shown in a React dashboard.
 
 > **Medical disclaimer.** This is a hackathon prototype. It runs on synthetic data, has not been clinically validated, and has only prototype-grade security. Do not use it to make decisions about real patients.
+
+## Demo / Screenshots
+
+<!-- TODO: add screenshot: Dashboard -->
+<!-- TODO: add screenshot: Audit Trail -->
+<!-- TODO: add screenshot: System Health -->
+<!-- TODO: add screenshot: Nearby Doctors -->
+<!-- TODO: add screenshot: Fall protocol -->
+
+[Watch the demo video](<DEMO_VIDEO_URL>)
+
+<!-- TODO: live demo URL if deployed -->
 
 ---
 
 ## Table of Contents
 
-1. [Architecture](#architecture)
-2. [Features](#features)
-3. [Tech Stack](#tech-stack)
-4. [Repository Structure](#repository-structure)
-5. [Getting Started](#getting-started)
-6. [Environment Variables](#environment-variables)
-7. [Processing Pipeline](#processing-pipeline)
-8. [Signal Processor](#signal-processor)
-9. [Scoring Engine](#scoring-engine)
-10. [ML Model — Isolation Forest](#ml-model--isolation-forest)
-11. [LLM Reasoning Engine](#llm-reasoning-engine)
-12. [Escalation Engine](#escalation-engine)
-13. [API Reference](#api-reference)
-14. [Data Models](#data-models)
-15. [Database](#database)
-16. [Redis Keys and Channels](#redis-keys-and-channels)
-17. [Frontend](#frontend)
-18. [Nearby Doctors](#nearby-doctors)
-19. [Dataset and Simulator](#dataset-and-simulator)
-20. [Per-Customer Configuration](#per-customer-configuration)
-21. [Ingestion Adapters](#ingestion-adapters)
-22. [Authentication and Roles](#authentication-and-roles)
-23. [Testing](#testing)
-24. [Security Notes](#security-notes)
-25. [Production Hardening (Changelog)](#production-hardening-changelog)
-26. [Known Limitations and Bugs](#known-limitations-and-bugs)
-27. [Troubleshooting](#troubleshooting)
-28. [Team](#team)
-29. [License](#license)
+1. [Demo / Screenshots](#demo--screenshots)
+2. [Architecture](#architecture)
+3. [Features](#features)
+4. [Tech Stack](#tech-stack)
+5. [Repository Structure](#repository-structure)
+6. [Getting Started](#getting-started)
+7. [Environment Variables](#environment-variables)
+8. [Processing Pipeline](#processing-pipeline)
+9. [Signal Processor](#signal-processor)
+10. [Scoring Engine](#scoring-engine)
+11. [ML Model — Isolation Forest](#ml-model--isolation-forest)
+12. [LLM Reasoning Engine](#llm-reasoning-engine)
+13. [Escalation Engine](#escalation-engine)
+14. [API Reference](#api-reference)
+15. [Data Models](#data-models)
+16. [Database](#database)
+17. [Redis Keys and Channels](#redis-keys-and-channels)
+18. [Frontend](#frontend-1)
+19. [Nearby Doctors](#nearby-doctors-1)
+20. [Dataset and Simulator](#dataset-and-simulator)
+21. [Per-Customer Configuration](#per-customer-configuration)
+22. [Ingestion Adapters](#ingestion-adapters)
+23. [Authentication and Roles](#authentication-and-roles)
+24. [Testing](#testing)
+25. [Security Notes](#security-notes)
+26. [Production Hardening (Changelog)](#production-hardening-changelog)
+27. [Known Limitations and Bugs](#known-limitations-and-bugs)
+28. [Troubleshooting](#troubleshooting)
+29. [My Contributions](#my-contributions)
+30. [Limitations & Disclaimer](#limitations--disclaimer)
+31. [Team](#team)
+32. [License](#license)
 
 ---
 
@@ -229,6 +246,29 @@ SENTINEL/
 - Node.js 24 and pnpm
 - Docker (or your own Redis 7 and PostgreSQL 15)
 - Optional: API keys for the services you want to use
+
+### Quick start (demo without external API keys)
+
+With Docker, Python and the included dataset, the backend runs without any third-party API keys: LLM reasoning falls back to the rule engine, EMS dispatch is mocked, and SMS, email and push are skipped. All secrets come from your environment; nothing is hardcoded. From the repository root (Git Bash, macOS or Linux; PowerShell users: `$env:NAME = "value"`):
+
+```bash
+python -m venv venv && source venv/bin/activate        # Windows: venv\Scripts\activate
+pip install -r backend/requirements.txt
+(cd backend && python app/ml/train_isolation_forest.py)   # the model file is not committed
+
+export POSTGRES_PASSWORD="$(python -c 'import secrets; print(secrets.token_urlsafe(24))')"
+export DATABASE_URL="postgresql+asyncpg://postgres:${POSTGRES_PASSWORD}@localhost:5432/netrika"
+export REDIS_URL="redis://localhost:6379/0"
+export JWT_SECRET="$(python -c 'import secrets; print(secrets.token_urlsafe(48))')"
+export SENTINEL_ADMIN_EMAIL="admin@your-hospital.test"
+export SENTINEL_ADMIN_PASSWORD="<12+ characters>"
+export INGEST_API_KEY="$(python -c 'import secrets; print(secrets.token_urlsafe(24))')"
+
+(cd backend && docker compose up -d)                   # Redis + PostgreSQL, password from POSTGRES_PASSWORD
+cd backend && uvicorn app.main:app --reload --port 8000
+```
+
+Sign in with `SENTINEL_ADMIN_EMAIL` / `SENTINEL_ADMIN_PASSWORD`, then start the frontend as described below. Full details, including every optional service, are in the steps that follow.
 
 ### 1. Clone
 
@@ -1171,6 +1211,8 @@ pytest tests --ignore=tests/e2e
 
 `pytest.ini` sets `asyncio_mode = auto`, `pythonpath = .`, `testpaths = tests`, markers `slow` and `integration`, and live INFO logging.
 
+`pytest-benchmark` is included in `backend/requirements.txt`.
+
 ### End-to-end tests (need the server on :8000, Redis and PostgreSQL; otherwise they skip)
 
 ```bash
@@ -1282,6 +1324,32 @@ Fixtures cover silent sepsis, normal, exercise, hard override, fall and low-sign
 | SMS or email shows `SKIPPED` | Check contacts, provider credentials and the patient's channel configuration |
 | No automatic appointment | Set `CALENDLY_EVENT_TYPE_URI` |
 | Nearby search returns 422 | No cached location; start the simulator or pass `lat` and `lng` |
+
+---
+
+## My Contributions
+
+<!-- TODO: replace with your real name, GitHub link, and contributions before submission. -->
+
+My name: [YOUR NAME] | GitHub: [YOUR GITHUB LINK]
+
+What I built / worked on: [LIST YOUR REAL CONTRIBUTIONS]
+
+---
+
+## Limitations & Disclaimer
+
+- The included dataset is synthetic; the system has not been clinically validated and is not a medical device.
+- EMS dispatch uses a mock endpoint by default unless `EMS_API_URL` is configured.
+- Escalation thresholds use NEWS2/MEWS-style rules and have not been clinically tuned.
+- The dashboard defaults to patient `P01`.
+
+### Future Work
+
+- Validate thresholds with clinical experts and appropriate datasets.
+- Integrate and validate an authorized EMS dispatch provider.
+- Add deployment, monitoring, and operational security guidance.
+- Expand automated integration tests for optional service integrations.
 
 ---
 
