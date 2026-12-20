@@ -8,8 +8,9 @@ from __future__ import annotations
 import json
 import logging
 from datetime import datetime, timezone
+from typing import Optional
 
-from sqlalchemy import desc, select
+from sqlalchemy import desc, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.db.models import AuditLogEntry
@@ -77,6 +78,48 @@ class AuditRepository:
                 .order_by(AuditLogEntry.id)
             )
             return list(result.scalars().all())
+
+    async def set_feedback(
+        self, entry_id: int, label: str, note: Optional[str], reviewer: str
+    ) -> Optional[AuditLogEntry]:
+        """
+        Record a clinician's review. This writes only the four feedback_* columns; every
+        other column of an audit row stays as it was inserted. A later review replaces
+        the earlier one (history is not kept).
+        """
+        async with self._session_factory() as session:
+            entry = await session.get(AuditLogEntry, entry_id)
+            if entry is None:
+                return None
+            entry.feedback_label = label
+            entry.feedback_note = note
+            entry.feedback_by = reviewer
+            entry.feedback_at = datetime.now(timezone.utc)
+            await session.commit()
+            await session.refresh(entry)
+            return entry
+
+    @staticmethod
+    def _primary_rows():
+        """Original escalations: not suppressed repeats and not late follow-up rows."""
+        return or_(
+            AuditLogEntry.escalation_status.is_(None),
+            AuditLogEntry.escalation_status == "DISPATCHED",
+        )
+
+    async def feedback_rows(
+        self, start: Optional[datetime] = None, end: Optional[datetime] = None
+    ) -> list[tuple[str, Optional[str], Optional[str]]]:
+        """(patient_id, syndromes_fired JSON, feedback_label) of every original escalation."""
+        query = select(
+            AuditLogEntry.patient_id, AuditLogEntry.syndromes_fired, AuditLogEntry.feedback_label
+        ).where(self._primary_rows())
+        if start is not None:
+            query = query.where(AuditLogEntry.escalated_at >= start)
+        if end is not None:
+            query = query.where(AuditLogEntry.escalated_at < end)
+        async with self._session_factory() as session:
+            return [tuple(r) for r in (await session.execute(query)).all()]
 
     async def get_by_id(self, entry_id: int) -> AuditLogEntry | None:
         """Retrieve a single AuditLogEntry by primary key."""

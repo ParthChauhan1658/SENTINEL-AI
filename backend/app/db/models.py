@@ -100,6 +100,13 @@ class AuditLogEntry(Base):
         String(30), nullable=True, default="DISPATCHED"
     )
 
+    # Clinician review of this escalation (the only columns ever updated after insert).
+    # feedback_label: TRUE_POSITIVE | FALSE_POSITIVE | UNCERTAIN
+    feedback_label: Mapped[Optional[str]] = mapped_column(String(20), nullable=True, index=True)
+    feedback_note: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    feedback_by: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    feedback_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+
     # Configuration layers that scored the reading, e.g. "hospital@2,ward:icu@1"
     config_applied: Mapped[Optional[str]] = mapped_column(String(400), nullable=True)
 

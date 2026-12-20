@@ -58,6 +58,10 @@ _ADDED_COLUMNS: list[tuple[str, str, str]] = [
     ("audit_log", "escalation_status", "VARCHAR(30)"),
     ("audit_log", "config_applied", "VARCHAR(400)"),
     ("audit_log", "escalation_id", "VARCHAR(36)"),
+    ("audit_log", "feedback_label", "VARCHAR(20)"),
+    ("audit_log", "feedback_note", "TEXT"),
+    ("audit_log", "feedback_by", "VARCHAR(255)"),
+    ("audit_log", "feedback_at", "TIMESTAMP WITH TIME ZONE"),
 ]
 
 

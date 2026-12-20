@@ -39,15 +39,16 @@ Screenshots and a demo video are coming soon.
 21. [Per-Customer Configuration](#per-customer-configuration)
 22. [Ingestion Adapters](#ingestion-adapters)
 23. [Authentication and Roles](#authentication-and-roles)
-24. [Testing](#testing)
-25. [Security Notes](#security-notes)
-26. [Production Hardening (Changelog)](#production-hardening-changelog)
-27. [Known Limitations and Bugs](#known-limitations-and-bugs)
-28. [Troubleshooting](#troubleshooting)
-29. [My Contributions](#my-contributions)
-30. [Limitations & Disclaimer](#limitations--disclaimer)
-31. [Team](#team)
-32. [License](#license)
+24. [Clinician Feedback Loop](#clinician-feedback-loop)
+25. [Testing](#testing)
+26. [Security Notes](#security-notes)
+27. [Production Hardening (Changelog)](#production-hardening-changelog)
+28. [Known Limitations and Bugs](#known-limitations-and-bugs)
+29. [Troubleshooting](#troubleshooting)
+30. [My Contributions](#my-contributions)
+31. [Limitations & Disclaimer](#limitations--disclaimer)
+32. [Team](#team)
+33. [License](#license)
 
 ---
 
@@ -163,7 +164,7 @@ SENTINEL/
 │   │   │   ├── config.py            Configuration CRUD and ward assignment
 │   │   │   ├── vitals.py            Ingest, latest reading, fall acknowledge, WebSocket
 │   │   │   ├── simulator.py         Start / stop / status
-│   │   │   ├── audit.py             Audit log queries
+│   │   │   ├── audit.py             Audit queries, clinician feedback and stats
 │   │   │   ├── settings.py          Contacts, test SMS/email, Calendly
 │   │   │   └── doctors.py           Nearby facilities (OSM + SerpAPI)
 │   │   ├── core/                    Constants, Redis client, rule engine, security
@@ -184,6 +185,7 @@ SENTINEL/
 │   │   │   ├── appointment_service.py
 │   │   │   ├── contacts.py          Merged env + Redis alert recipients
 │   │   │   ├── cooldown.py          Alert de-duplication
+│   │   │   ├── feedback_stats.py    False-positive rates from clinician feedback
 │   │   │   ├── channels.py          Per-patient channel switches
 │   │   │   ├── config_service.py    Resolves a patient's configuration
 │   │   │   └── simulator.py         CSV replay
@@ -749,7 +751,9 @@ curl -X POST http://localhost:8000/api/v1/vitals/ingest \
 | GET | `/api/v1/audit?limit=50` | Recent entries (`offset` is accepted but ignored) |
 | GET | `/api/v1/audit/patient/{patient_id}/latest?limit=10&offset=0` | Per patient |
 | GET | `/api/v1/audit/incident/{escalation_id}` | Every audit row of one incident (escalation plus late EMS outcome), oldest first |
+| GET | `/api/v1/audit/feedback/stats?start=&end=` | False-positive rates by patient, ward and syndrome (see [Clinician Feedback Loop](#clinician-feedback-loop)) |
 | GET | `/api/v1/audit/{entry_id}` | Single entry |
+| POST | `/api/v1/audit/{entry_id}/feedback` | Doctor or Nurse: `{label: TRUE_POSITIVE\|FALSE_POSITIVE\|UNCERTAIN, note?}` |
 
 List responses are `{count, entries}`. The JSON fields (`vitals_snapshot`, `syndromes_fired`, `trends_fired`, `differential_diagnoses`) are returned as JSON strings.
 
@@ -1169,10 +1173,46 @@ JWT bearer tokens (HS256), passwords hashed with scrypt. The account is re-read 
 | Start / stop simulator | ✔ | | | ✔ |
 | Send test SMS / email | ✔ | | | ✔ |
 | Ingest vitals with a user token | ✔ | | | ✔ |
+| Give feedback on an escalation | | ✔ | ✔ | |
+| View feedback statistics | ✔ | ✔ | ✔ | |
 | Configuration | ✔ | | | |
 | Manage users | ✔ | | | |
 
-Technicians operate the system but see no patient data. Devices use `X-Ingest-Key`, which grants ingestion only. The WebSocket accepts that header or an `Authorization` header from an ingest-capable user. An Admin cannot disable or demote their own account.
+Judging whether an alert was right is a clinical call, so Admins cannot submit feedback. Technicians operate the system but see no patient data. Devices use `X-Ingest-Key`, which grants ingestion only. The WebSocket accepts that header or an `Authorization` header from an ingest-capable user. An Admin cannot disable or demote their own account.
+
+---
+
+## Clinician Feedback Loop
+
+A clinician can record whether a past escalation was justified. This is a **hook for feeding field learnings back into the scoring and configuration system. It does not change anything by itself:** nothing reads this feedback at run time, the Isolation Forest model is **not** retrained, and no threshold moves automatically. It captures structured feedback so that a person can decide whether the scoring needs tuning.
+
+```bash
+# Doctor or Nurse
+curl -X POST http://localhost:8000/api/v1/audit/42/feedback \
+  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"label": "FALSE_POSITIVE", "note": "Chest strap had slipped"}'
+```
+
+| Label | Meaning |
+|---|---|
+| `TRUE_POSITIVE` | The alert was warranted |
+| `FALSE_POSITIVE` | The alert was not warranted |
+| `UNCERTAIN` | The reviewer cannot tell |
+
+- Only **Doctors and Nurses** can submit; Admins and Technicians cannot. The reviewer's email and the time are stored.
+- Only an **original escalation** can be reviewed. For a suppressed repeat (`SUPPRESSED_COOLDOWN`) or a late EMS outcome (`EMS_FOLLOW_UP`), the API answers `409` and names the entry to review instead.
+- The feedback is stored in four columns on the audit row (`feedback_label`, `feedback_note`, `feedback_by`, `feedback_at`). They are the only columns changed after insert. Existing databases gain them automatically at startup.
+- A later review replaces an earlier one; there is no history. The note is free text that is not screened, so reviewers should not type identifying details into it.
+
+`GET /api/v1/audit/feedback/stats` (Admin, Doctor, Nurse; optional `start` and `end`, ISO dates or datetimes) returns the overall figures and tables by patient, ward and syndrome. Each row has `escalations`, `reviewed`, `true_positive`, `false_positive`, `uncertain` and:
+
+```
+false_positive_rate = false_positive / (true_positive + false_positive)     # UNCERTAIN is left out; null until a call has been made
+```
+
+Read the figures with care: wards are each patient's **current** assignment, not the ward at the time of the alert; a reading that fired several syndromes counts once in each, so the syndrome tables add up to more than the total; and small `reviewed` counts are noise.
+
+**How to use it for tuning.** Look for a syndrome or ward with a high false-positive rate *and* enough reviews, have a clinician decide what to change, then apply it through the [per-customer configuration](#per-customer-configuration) (SL1 bands, band cutoffs, SL3 criteria). That last step is deliberately manual and reviewed.
 
 ---
 
@@ -1190,6 +1230,7 @@ pytest tests --ignore=tests/e2e
 | `test_signal_processor.py` | 10 | Interpolation, overrides, priority, HRV drop, activity, location |
 | `test_scoring_engine.py` | 12 | Sublayers and bands; includes a slow F1 benchmark that skips without the CSV |
 | `test_escalation_engine.py` | 12 | 8 engine tests and 4 fall-protocol tests |
+| `test_audit_feedback.py` | 25 | Feedback permissions and rules, statistics, migration |
 | `test_auth.py` | 19 | Every route requires auth, role matrix, tokens, CORS, WebSocket |
 | `test_channels.py` | 10 | Channel switches across all escalation paths |
 | `test_clinical_config.py` | 70 | Default parity, validation, layering, runtime scoring, CRUD API |
@@ -1262,6 +1303,7 @@ Fixtures cover silent sepsis, normal, exercise, hard override, fall and low-sign
 | Thresholds hardcoded | Layered configuration with audit provenance; default scores unchanged on all 1,000 dataset rows | Each customer's clinical protocol |
 | Ingestion shapes fixed in the routes and simulator | Adapter interface plus an example third-party format | New integrations without touching the core |
 | Channels global | Enabled per hospital, ward or patient | Customers use different tools |
+| Nobody could say whether an alert was right | Clinician feedback and false-positive statistics | Evidence for tuning thresholds, without guessing |
 
 **Upgrade notes.** Install the new requirement (`PyJWT`). Set `JWT_SECRET` and the first Admin. API clients must now authenticate; devices should use `INGEST_API_KEY`.
 
@@ -1281,6 +1323,7 @@ Fixtures cover silent sepsis, normal, exercise, hard override, fall and low-sign
 5. **Booking links may break audit inserts.** The full URL is stored in `appointment_id`, limited to 200 characters.
 6. **Claude may often time out.** An 8 s limit is short for a 10,000-token thinking budget.
 7. **Empty `.env` values override defaults** for several variables.
+9. **Feedback overwrites.** A second review of the same escalation replaces the first (no history), the free-text note is not screened for identifying details, and the web UI has no feedback screen yet (API only).
 8. **The simulator start route defaults to `backend/data/synthetic`,** which does not exist. Set `CSV_DATA_DIR` if the Restart button fails.
 9. The "three sustained readings" rule in SL1 has no effect, and `SCORE_MAX_POSSIBLE` is unused.
 10. The audit list ignores `offset`.

@@ -52,6 +52,8 @@ class Permission(str, Enum):
     VITALS_INGEST = "vitals:ingest"
     CONFIG_MANAGE = "config:manage"
     USERS_MANAGE = "users:manage"
+    FEEDBACK_WRITE = "feedback:write"
+    FEEDBACK_READ = "feedback:read"
 
 
 _ALL = frozenset(Role)
@@ -74,6 +76,9 @@ PERMISSIONS: dict[Permission, frozenset[Role]] = {
     Permission.VITALS_INGEST:     _OPERATIONS,     # devices use the ingest API key
     Permission.CONFIG_MANAGE:     frozenset({Role.ADMIN}),
     Permission.USERS_MANAGE:      frozenset({Role.ADMIN}),
+    # Judging whether an alert was right is a clinical call, so Admins cannot do it.
+    Permission.FEEDBACK_WRITE:    frozenset({Role.DOCTOR, Role.NURSE}),
+    Permission.FEEDBACK_READ:     _CLINICAL,       # aggregates are built from patient records
 }
 
 

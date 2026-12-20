@@ -4,15 +4,27 @@ Audit log query routes.
 GET  /api/v1/audit                         — paginated list of recent entries
 GET  /api/v1/audit/{entry_id}              — single entry by primary key
 GET  /api/v1/audit/patient/{patient_id}/latest — most recent entries for a patient
+GET  /api/v1/audit/incident/{escalation_id}    — every row of one incident
+POST /api/v1/audit/{entry_id}/feedback     — clinician review (Doctor, Nurse)
+GET  /api/v1/audit/feedback/stats          — false-positive rates by patient, ward, syndrome
 """
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+import logging
+from datetime import date, datetime, time, timedelta, timezone
+from typing import Optional
 
-from app.api.auth import require
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+
+from app.api.auth import CurrentUser, require
 from app.core.constants import AUDIT_QUERY_LIMIT_DEFAULT
 from app.core.security import Permission
+from app.models.feedback import FeedbackRequest
+from app.services.feedback_stats import summarize_feedback
+
+logger = logging.getLogger(__name__)
+
 
 # Every audit route requires audit access.
 router = APIRouter(dependencies=[Depends(require(Permission.AUDIT_READ))])
@@ -29,6 +41,10 @@ def _serialize(entry) -> dict:
         "config_applied":       entry.config_applied,
         "escalation_id":        entry.escalation_id,
         "escalation_status":    entry.escalation_status or "DISPATCHED",
+        "feedback_label":       entry.feedback_label,
+        "feedback_note":        entry.feedback_note,
+        "feedback_by":          entry.feedback_by,
+        "feedback_at":          entry.feedback_at.isoformat() if entry.feedback_at else None,
         "final_score":          entry.final_score,
         "shal_band":            entry.shal_band,
         "hard_override_active": entry.hard_override_active,
@@ -92,6 +108,82 @@ async def get_incident(escalation_id: str, request: Request):
         raise HTTPException(status_code=404, detail=f"No incident {escalation_id}")
     return {"escalation_id": escalation_id, "count": len(entries),
             "entries": [_serialize(e) for e in entries]}
+
+
+def _parse_when(value: Optional[str], name: str, *, end: bool) -> Optional[datetime]:
+    """
+    ISO date or datetime -> aware UTC datetime. A bare date means the whole day, so an
+    `end` date is exclusive of the next day (2026-01-31 covers all of 31 January).
+    """
+    if value is None or value == "":
+        return None
+    try:
+        if len(value) == 10:
+            day = date.fromisoformat(value)
+            moment = datetime.combine(day + timedelta(days=1) if end else day, time.min)
+        else:
+            moment = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        raise HTTPException(
+            status_code=422, detail=f"'{name}' must be an ISO date or datetime, got '{value}'"
+        )
+    return moment if moment.tzinfo else moment.replace(tzinfo=timezone.utc)
+
+
+@router.post("/api/v1/audit/{entry_id}/feedback")
+async def submit_feedback(
+    entry_id: int,
+    body: FeedbackRequest,
+    request: Request,
+    user: CurrentUser = Depends(require(Permission.FEEDBACK_WRITE)),
+):
+    """
+    A clinician marks an escalation TRUE_POSITIVE, FALSE_POSITIVE or UNCERTAIN, with an
+    optional note. Only an original escalation can be reviewed; for a suppressed repeat or a
+    late EMS follow-up row, review the escalation it belongs to.
+    """
+    audit_repo = request.app.state.audit_repo
+    entry = await audit_repo.get_by_id(entry_id)
+    if entry is None:
+        raise HTTPException(status_code=404, detail=f"Audit entry {entry_id} not found")
+    if (entry.escalation_status or "DISPATCHED") != "DISPATCHED":
+        original = None
+        if entry.escalation_id:
+            for row in await audit_repo.get_by_escalation_id(entry.escalation_id):
+                if (row.escalation_status or "DISPATCHED") == "DISPATCHED":
+                    original = row.id
+                    break
+        hint = f" Review entry {original} instead." if original else ""
+        raise HTTPException(
+            status_code=409,
+            detail=f"Entry {entry_id} is a {entry.escalation_status} row, not an original escalation.{hint}",
+        )
+    updated = await audit_repo.set_feedback(entry_id, body.label.value, body.note, user.email)
+    logger.info("Feedback %s on audit entry %d by user %d", body.label.value, entry_id, user.id)
+    return _serialize(updated)
+
+
+@router.get("/api/v1/audit/feedback/stats", dependencies=[Depends(require(Permission.FEEDBACK_READ))])
+async def feedback_stats(
+    request: Request,
+    start: Optional[str] = Query(default=None, description="ISO date/datetime, inclusive"),
+    end: Optional[str] = Query(default=None, description="ISO date/datetime; a bare date includes that day"),
+):
+    """
+    False-positive rates from clinician feedback, grouped by patient, ward and syndrome.
+    This only reports what was recorded: it does not retrain the Isolation Forest or change
+    any threshold. See README, "Clinician feedback loop".
+    """
+    start_dt = _parse_when(start, "start", end=False)
+    end_dt = _parse_when(end, "end", end=True)
+    rows = await request.app.state.audit_repo.feedback_rows(start_dt, end_dt)
+    wards = await request.app.state.config_service.repository.list_assignments()
+    result = summarize_feedback(rows, wards)
+    result["window"] = {
+        "start": start_dt.isoformat() if start_dt else None,
+        "end_exclusive": end_dt.isoformat() if end_dt else None,
+    }
+    return result
 
 
 @router.get("/api/v1/audit/{entry_id}")
