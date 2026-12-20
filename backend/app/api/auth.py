@@ -6,7 +6,9 @@ Usage:  @router.get("/x", dependencies=[Depends(require(Permission.AUDIT_READ))]
 
 from __future__ import annotations
 
+import hmac
 import logging
+import os
 from dataclasses import dataclass
 from typing import Optional
 
@@ -91,6 +93,28 @@ async def require_ingest(
     if ingest_key_matches(request.headers.get(INGEST_KEY_HEADER)):
         return
     _check(await get_current_user(request, credentials), Permission.VITALS_INGEST)
+
+
+METRICS_TOKEN_ENV = "METRICS_TOKEN"
+MIN_METRICS_TOKEN_LENGTH = 16
+
+
+async def require_metrics(
+    request: Request,
+    credentials: Optional[HTTPAuthorizationCredentials] = Depends(_bearer),
+) -> None:
+    """
+    A Prometheus scraper cannot log in, so a static bearer token (METRICS_TOKEN, 16+
+    characters) is accepted. Otherwise the caller must be a user with metrics:read.
+    """
+    token = os.getenv(METRICS_TOKEN_ENV, "")
+    if (
+        credentials is not None
+        and len(token) >= MIN_METRICS_TOKEN_LENGTH
+        and hmac.compare_digest(credentials.credentials.encode(), token.encode())
+    ):
+        return
+    _check(await get_current_user(request, credentials), Permission.METRICS_READ)
 
 
 async def websocket_may_ingest(websocket: WebSocket) -> bool:

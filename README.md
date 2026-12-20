@@ -40,15 +40,16 @@ Screenshots and a demo video are coming soon.
 22. [Ingestion Adapters](#ingestion-adapters)
 23. [Authentication and Roles](#authentication-and-roles)
 24. [Clinician Feedback Loop](#clinician-feedback-loop)
-25. [Testing](#testing)
-26. [Security Notes](#security-notes)
-27. [Production Hardening (Changelog)](#production-hardening-changelog)
-28. [Known Limitations and Bugs](#known-limitations-and-bugs)
-29. [Troubleshooting](#troubleshooting)
-30. [My Contributions](#my-contributions)
-31. [Limitations & Disclaimer](#limitations--disclaimer)
-32. [Team](#team)
-33. [License](#license)
+25. [Observability and Metrics](#observability-and-metrics)
+26. [Testing](#testing)
+27. [Security Notes](#security-notes)
+28. [Production Hardening (Changelog)](#production-hardening-changelog)
+29. [Known Limitations and Bugs](#known-limitations-and-bugs)
+30. [Troubleshooting](#troubleshooting)
+31. [My Contributions](#my-contributions)
+32. [Limitations & Disclaimer](#limitations--disclaimer)
+33. [Team](#team)
+34. [License](#license)
 
 ---
 
@@ -165,9 +166,10 @@ SENTINEL/
 │   │   │   ├── vitals.py            Ingest, latest reading, fall acknowledge, WebSocket
 │   │   │   ├── simulator.py         Start / stop / status
 │   │   │   ├── audit.py             Audit queries, clinician feedback and stats
+│   │   │   ├── system.py            /metrics (Prometheus) and the System Health summary
 │   │   │   ├── settings.py          Contacts, test SMS/email, Calendly
 │   │   │   └── doctors.py           Nearby facilities (OSM + SerpAPI)
-│   │   ├── core/                    Constants, Redis client, rule engine, security
+│   │   ├── core/                    Constants, Redis client, rule engine, security, metrics
 │   │   ├── ingestion/               Source adapters (canonical, CSV, flat telemetry)
 │   │   ├── models/                  Pydantic models, including clinical_config.py
 │   │   ├── services/
@@ -402,6 +404,8 @@ Loaded from `.env` at the repository root. Variables already set in the shell ta
 | `INGEST_API_KEY` | No | disabled | Shared key devices send as `X-Ingest-Key` |
 | `CORS_ALLOWED_ORIGINS` | No | `http://localhost:3000,http://127.0.0.1:3000` | Browser origin allow-list; `*` is ignored |
 | `ALERT_COOLDOWN_SECONDS` | No | `300` | Repeat-escalation suppression window; `0` disables |
+| `METRICS_TOKEN` | No | disabled | Static bearer token (16+ characters) a Prometheus scraper can use for `/metrics` |
+| `METRICS_WINDOW_SECONDS` | No | `900` | Rolling window for latency quantiles and the `*_window` series |
 
 ---
 
@@ -687,6 +691,13 @@ Base URL: `http://localhost:8000`. Every route except `/health` and `/api/v1/aut
 | GET | `/api/v1/auth/me` | Current user |
 | GET / POST | `/api/v1/auth/users` | Admin: list; create `{email, password, role, full_name}` |
 | PATCH | `/api/v1/auth/users/{id}` | Admin: `{role?, is_active?, password?}` |
+
+### Metrics
+
+| Method | Path | Notes |
+|---|---|---|
+| GET | `/metrics` | Prometheus text. Admin or Technician token, or the static `METRICS_TOKEN` (see [Observability and Metrics](#observability-and-metrics)) |
+| GET | `/api/v1/system/summary` | The same counters as JSON, for the System Health page; any signed-in role |
 
 ### Health
 
@@ -1175,6 +1186,8 @@ JWT bearer tokens (HS256), passwords hashed with scrypt. The account is re-read 
 | Ingest vitals with a user token | ✔ | | | ✔ |
 | Give feedback on an escalation | | ✔ | ✔ | |
 | View feedback statistics | ✔ | ✔ | ✔ | |
+| Read `/metrics` | ✔ | | | ✔ |
+| System Health summary (counters only) | ✔ | ✔ | ✔ | ✔ |
 | Configuration | ✔ | | | |
 | Manage users | ✔ | | | |
 
@@ -1216,6 +1229,46 @@ Read the figures with care: wards are each patient's **current** assignment, not
 
 ---
 
+## Observability and Metrics
+
+Beyond `/health`, the backend exposes operational metrics in Prometheus text format.
+
+```bash
+curl http://localhost:8000/metrics -H "Authorization: Bearer $METRICS_TOKEN"
+```
+
+```yaml
+# prometheus.yml
+scrape_configs:
+  - job_name: sentinel
+    metrics_path: /metrics
+    authorization:
+      credentials: <your METRICS_TOKEN>
+    static_configs:
+      - targets: ["localhost:8000"]
+```
+
+**Access.** An Admin or Technician bearer token works. A scraper cannot sign in, so setting `METRICS_TOKEN` (16+ characters) also accepts that static token on `/metrics` only. Without either, the answer is `401`.
+
+| Series | Type | What it tells you |
+|---|---|---|
+| `sentinel_http_request_duration_seconds_window{route_group,quantile}` | gauge | p50 and p95 time to first response byte per route group (`audit`, `vitals`, `auth`, ...) over the window |
+| `sentinel_http_requests_total{route_group,status_class}` | counter | Responses since start |
+| `sentinel_db_pool_connections{state}` | gauge | Database connections `active`, `idle` and `overflow`; `sentinel_db_pool_size` is the configured size |
+| `sentinel_redis_up`, `sentinel_redis_ping_seconds` | gauge | Whether the app's Redis client answered a PING made for this scrape, and how long it took |
+| `sentinel_channel_actions_window{channel,outcome}` and `..._total` | gauge, counter | Outcomes (`success`, `failed`, `skipped`, `pending`) for `sms`, `voice`, `email`, `fcm`, `ems`, `calendly` |
+| `sentinel_channel_success_ratio_window{channel}` | gauge | success / (success + failed). Skipped means not configured or disabled, so it is not counted as a failure |
+| `sentinel_escalations_window{outcome}` and `sentinel_escalations_total{path,outcome}` | gauge, counter | Escalations `dispatched` versus `suppressed` by the alert cooldown |
+| `sentinel_alert_suppression_ratio_window` | gauge | suppressed / (dispatched + suppressed) |
+
+The window is `METRICS_WINDOW_SECONDS` (default 900). Route groups come from the route template, never the raw URL, so patient IDs never become labels. A late EMS outcome adds to the EMS counts but is not a second escalation, and an EMS dispatch still pending is counted as `pending` first and as its final outcome later.
+
+**System Health page.** It reads `GET /api/v1/system/summary` (the same numbers as JSON, open to every role because it holds no patient data) and shows a success rate per channel, the suppression rate, the Redis ping, the database pool, and the number of escalations in the window, next to the existing `/health` cards.
+
+**Limits.** The figures live in the process's memory: they reset on restart and are per instance. There is no query-level database latency, tracing, or ready-made alert rules.
+
+---
+
 ## Testing
 
 ### Unit tests (no live services; fakeredis, SQLite and mocks)
@@ -1235,12 +1288,13 @@ pytest tests --ignore=tests/e2e
 | `test_channels.py` | 10 | Channel switches across all escalation paths |
 | `test_clinical_config.py` | 70 | Default parity, validation, layering, runtime scoring, CRUD API |
 | `test_contacts.py` | 4 | Merged recipients |
-| `test_cooldown.py` | 12 | Suppression rules and audit status |
+| `test_cooldown.py` | 13 | Suppression rules and audit status |
 | `test_ems_budget.py` | 5 | Separate timeout budgets |
 | `test_fall_background.py` | 6 | Non-blocking fall protocol |
 | `test_fcm.py` | 6 | Token registration and push |
 | `test_ingestion.py` | 26 | Adapters and ingestion routes |
 | `test_llm_client.py` | 10 | Tiers, fallback and parsing |
+| `test_metrics.py` | 20 | Recording, windows, Prometheus output, middleware, `/metrics` access |
 
 `pytest.ini` sets `asyncio_mode = auto`, `pythonpath = .`, `testpaths = tests`, markers `slow` and `integration`, and live INFO logging.
 
@@ -1304,6 +1358,7 @@ Fixtures cover silent sepsis, normal, exercise, hard override, fall and low-sign
 | Ingestion shapes fixed in the routes and simulator | Adapter interface plus an example third-party format | New integrations without touching the core |
 | Channels global | Enabled per hospital, ward or patient | Customers use different tools |
 | Nobody could say whether an alert was right | Clinician feedback and false-positive statistics | Evidence for tuning thresholds, without guessing |
+| System Health showed made-up gauges and a fixed "100+" audit count | `/metrics`, per-channel success rates, suppression rate, Redis and DB pool figures | Operators see real delivery problems |
 
 **Upgrade notes.** Install the new requirement (`PyJWT`). Set `JWT_SECRET` and the first Admin. API clients must now authenticate; devices should use `INGEST_API_KEY`.
 
@@ -1323,6 +1378,7 @@ Fixtures cover silent sepsis, normal, exercise, hard override, fall and low-sign
 5. **Booking links may break audit inserts.** The full URL is stored in `appointment_id`, limited to 200 characters.
 6. **Claude may often time out.** An 8 s limit is short for a 10,000-token thinking budget.
 7. **Empty `.env` values override defaults** for several variables.
+8. **Metrics are per process and in memory.** They reset on restart and, with several backend instances, each one reports only its own traffic. There is no database-query latency, tracing or bundled alert rules.
 9. **Feedback overwrites.** A second review of the same escalation replaces the first (no history), the free-text note is not screened for identifying details, and the web UI has no feedback screen yet (API only).
 8. **The simulator start route defaults to `backend/data/synthetic`,** which does not exist. Set `CSV_DATA_DIR` if the Restart button fails.
 9. The "three sustained readings" rule in SL1 has no effect, and `SCORE_MAX_POSSIBLE` is unused.

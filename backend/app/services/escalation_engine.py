@@ -31,6 +31,7 @@ from app.core.constants import (
     ESCALATION_CRITICAL_TIMEOUT_SECONDS,
     ESCALATION_EMS_TIMEOUT_SECONDS,
 )
+from app.core.metrics import metrics
 from app.core.redis_client import RedisClient
 from app.db.audit_repository import AuditRepository
 from app.models.assessment import RiskAssessment, SHALBand
@@ -381,6 +382,8 @@ class EscalationEngine:
             **({"escalation_id": escalation_id} if escalation_id else {}),
             escalated_at=datetime.now(timezone.utc),
         )
+
+        metrics.record_escalation(result)
 
         # Write audit log for every non-NONE escalation
         if path != EscalationPath.NONE:

@@ -163,6 +163,30 @@ export async function fetchHealth(): Promise<HealthResponse> {
   return res.json();
 }
 
+// Matches GET /api/v1/system/summary (backend/app/api/routes/system.py)
+export interface ChannelStats {
+  success: number;
+  failed: number;
+  skipped: number;
+  pending: number;
+  success_rate: number | null;   // success / (success + failed); null when nothing was attempted
+}
+
+export interface SystemSummary {
+  window_seconds: number;
+  latency: Record<string, { count: number; p50_ms: number; p95_ms: number }>;
+  channels: Record<string, ChannelStats>;
+  escalations: { dispatched: number; suppressed: number; suppression_rate: number | null };
+  redis: { up: boolean; ping_ms: number | null };
+  db_pool: { available: boolean; size?: number; active?: number; idle?: number; overflow?: number; max_overflow?: number | null };
+}
+
+export async function fetchSystemSummary(): Promise<SystemSummary> {
+  const res = await apiFetch(`${BASE}/api/v1/system/summary`);
+  if (!res.ok) throw new Error(`System summary failed: ${res.status}`);
+  return res.json();
+}
+
 export interface SimulatorStatus {
   patient_id: string;
   ticks_sent: number;

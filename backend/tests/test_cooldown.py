@@ -168,3 +168,20 @@ def test_existing_audit_table_gains_new_column():
         add_missing_columns(conn)
         add_missing_columns(conn)               # idempotent
         assert "escalation_status" in {c["name"] for c in inspect(conn).get_columns("audit_log")}
+
+
+@pytest.mark.asyncio
+async def test_engine_feeds_the_metrics_registry(redis_client):
+    """The real escalation engine records dispatches, suppressions and channel outcomes."""
+    from app.core.metrics import metrics
+
+    metrics.reset()
+    engine = _build_engine(redis_client, ems=AsyncMock(dispatch=AsyncMock(return_value=_ok("EMS"))))
+    await _run(engine)
+    await _run(engine)                                     # suppressed by the cooldown
+    snap = metrics.snapshot()
+    assert snap["escalations"]["dispatched"] == 1
+    assert snap["escalations"]["suppressed"] == 1
+    assert snap["escalations"]["suppression_rate"] == 0.5
+    assert snap["channels"]["ems"]["success"] == 1          # only the first one used a channel
+    metrics.reset()

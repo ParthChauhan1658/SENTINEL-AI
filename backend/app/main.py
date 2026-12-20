@@ -21,6 +21,8 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.routes import audit as audit_router
+from app.api.routes import system as system_router
+from app.core.metrics import MetricsMiddleware
 from app.api.routes import auth as auth_router
 from app.api.routes import config as config_router
 from app.api.routes import doctors as doctors_router
@@ -194,6 +196,8 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
+# Added before CORS so it sits inside it: preflight requests never reach the metrics.
+app.add_middleware(MetricsMiddleware)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=cors_allowed_origins(),   # CORS_ALLOWED_ORIGINS
@@ -207,6 +211,7 @@ app.include_router(config_router.router)
 app.include_router(vitals_router.router)
 app.include_router(simulator_router.router)
 app.include_router(audit_router.router)
+app.include_router(system_router.router)
 app.include_router(settings_router.router)
 app.include_router(doctors_router.router)
 

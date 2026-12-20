@@ -78,6 +78,8 @@ def as_role(api, role: Role) -> None:
 def test_permission_matrix_for_new_features():
     assert PERMISSIONS[Permission.FEEDBACK_WRITE] == {Role.DOCTOR, Role.NURSE}
     assert PERMISSIONS[Permission.FEEDBACK_READ] == {Role.ADMIN, Role.DOCTOR, Role.NURSE}
+    assert PERMISSIONS[Permission.METRICS_READ] == {Role.ADMIN, Role.TECHNICIAN}
+    assert PERMISSIONS[Permission.SYSTEM_READ] == set(Role)
 
 
 # ── submitting feedback ───────────────────────────────────────────────────────

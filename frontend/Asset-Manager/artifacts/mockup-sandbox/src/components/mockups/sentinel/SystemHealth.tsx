@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react'
-import { fetchHealth, fetchAuditLog, fetchSimulatorStatus, type AuditEntry, type HealthResponse } from '../../../lib/sentinelApi'
+import { fetchHealth, fetchAuditLog, fetchSimulatorStatus, fetchSystemSummary, type AuditEntry, type HealthResponse, type SystemSummary } from '../../../lib/sentinelApi'
 import { SentinelLayout } from './_SentinelNav'
 
 function cx(...classes: (string | false | undefined | null)[]) {
@@ -88,6 +88,7 @@ export function SystemHealth() {
   const [simRunning, setSimRunning]     = useState<boolean | null>(null)
   const [simTicks, setSimTicks]         = useState<number>(0)
   const [apiLatencyMs, setApiLatencyMs] = useState<number | null>(null)   // measured /health round trip
+  const [summary, setSummary]         = useState<SystemSummary | null>(null)  // null until the backend answers
 
   // Uptime ticker
   useEffect(() => { const id = setInterval(() => setUptimeSeconds(u => u + 1), 1000); return () => clearInterval(id) }, [])
@@ -114,12 +115,14 @@ export function SystemHealth() {
     async function poll() {
       try {
         const t0 = performance.now()
-        const [h, audit, sim] = await Promise.allSettled([
+        const [h, audit, sim, sys] = await Promise.allSettled([
           fetchHealth().then(v => { setApiLatencyMs(Math.round(performance.now() - t0)); return v }),
           fetchAuditLog(5),
           fetchSimulatorStatus('P01'),
+          fetchSystemSummary(),
         ])
         if (cancelled) return
+        setSummary(sys.status === 'fulfilled' ? sys.value : null)
         if (h.status === 'fulfilled')     applyHealth(h.value)
         else                            { setServices(SERVICES); setApiLatencyMs(null) }
         if (audit.status === 'fulfilled') setRecentAudit(audit.value.entries)
@@ -139,8 +142,10 @@ export function SystemHealth() {
       fetchHealth().then(v => { setApiLatencyMs(Math.round(performance.now() - t0)); return v }),
       fetchAuditLog(5),
       fetchSimulatorStatus('P01'),
+      fetchSystemSummary(),
     ])
-      .then(([h, audit, sim]) => {
+      .then(([h, audit, sim, sys]) => {
+        setSummary(sys.status === 'fulfilled' ? sys.value : null)
         if (h.status === 'fulfilled')     applyHealth(h.value)
         else                            { setServices(SERVICES); setApiLatencyMs(null) }
         if (audit.status === 'fulfilled') setRecentAudit(audit.value.entries)
@@ -205,7 +210,7 @@ export function SystemHealth() {
       <div className="grid grid-cols-4 gap-3">
         {[
           { label: 'Services Online',   value: `${healthy}/${services.length}`, color: '#196f5a',   mono: false },
-          { label: 'Audit Entries',     value: recentAudit.length > 0 ? '100+' : '0',           color: '#196f5a',   mono: false },
+          { label: summary ? `Escalations (${Math.round(summary.window_seconds / 60)} min)` : 'Escalations', value: summary ? String(summary.escalations.dispatched) : '—', color: '#196f5a', mono: false },
           { label: 'Current Session',   value: fmt(uptimeSeconds),                               color: '#2c2016',   mono: true  },
           { label: 'Readings Sent',     value: simRunning === null ? '—' : String(simTicks),     color: simRunning ? '#196f5a' : '#9d8a72', mono: false },
         ].map(s => (
@@ -236,6 +241,81 @@ export function SystemHealth() {
             : <MetricGauge label="/health round trip" value={apiLatencyMs} unit="ms" color={apiLatencyMs > 500 ? '#b45309' : '#196f5a'} />}
         </div>
       </Card>
+
+      {/* Escalation channels and alert suppression: real counters from /api/v1/system/summary */}
+      <Card className="p-5">
+        <div className="flex items-baseline justify-between mb-4">
+          <p className="text-[10px] font-semibold uppercase tracking-widest text-[#9d8a72]">
+            Escalation Channels{summary ? ` · last ${Math.round(summary.window_seconds / 60)} min` : ''}
+          </p>
+          <p className="text-[10px] text-[#9d8a72]">success rate = ok / (ok + failed); skipped = not configured</p>
+        </div>
+        {summary === null ? (
+          <p className="text-xs text-[#9d8a72]">Metrics unavailable — backend unreachable or this role cannot read them.</p>
+        ) : (
+          <div className="grid grid-cols-6 gap-3">
+            {Object.entries(summary.channels).map(([name, c]) => {
+              const rate = c.success_rate
+              const attempted = c.success + c.failed
+              const color = rate === null ? '#9d8a72' : rate >= 0.95 ? '#196f5a' : rate >= 0.7 ? '#c97f10' : '#b83025'
+              return (
+                <div key={name} className="rounded-xl border border-[#e4d8c4] bg-white/50 p-3 text-center">
+                  <div className="text-[10px] uppercase tracking-widest text-[#9d8a72]">{name}</div>
+                  <div className="text-xl font-black mt-1" style={{ color }}>{rate === null ? '—' : `${Math.round(rate * 100)}%`}</div>
+                  <div className="h-1.5 rounded-full bg-[#e4d8c4] mt-2 overflow-hidden">
+                    <div className="h-full rounded-full" style={{ width: `${rate === null ? 0 : rate * 100}%`, background: color }} />
+                  </div>
+                  <div className="text-[10px] text-[#9d8a72] mt-2 leading-tight">
+                    {attempted === 0 && c.skipped === 0 && c.pending === 0 ? 'no activity' : `${c.success} ok · ${c.failed} failed`}
+                    {c.skipped > 0 && <><br />{c.skipped} skipped</>}
+                    {c.pending > 0 && <><br />{c.pending} pending</>}
+                  </div>
+                </div>
+              )
+            })}
+          </div>
+        )}
+      </Card>
+
+      <div className="grid grid-cols-3 gap-3">
+        <Card className="p-4">
+          <p className="text-[10px] font-semibold uppercase tracking-widest text-[#9d8a72] mb-2">Alert Suppression</p>
+          {summary === null ? <span className="text-xs text-[#9d8a72]">—</span> : (
+            <>
+              <div className="text-2xl font-black" style={{ color: '#2c2016' }}>
+                {summary.escalations.suppression_rate === null ? '—' : `${Math.round(summary.escalations.suppression_rate * 100)}%`}
+              </div>
+              <div className="text-[10px] text-[#9d8a72] mt-1">
+                {summary.escalations.suppressed} suppressed by cooldown · {summary.escalations.dispatched} dispatched
+              </div>
+            </>
+          )}
+        </Card>
+        <Card className="p-4">
+          <p className="text-[10px] font-semibold uppercase tracking-widest text-[#9d8a72] mb-2">Redis</p>
+          {summary === null ? <span className="text-xs text-[#9d8a72]">—</span> : (
+            <>
+              <div className="text-2xl font-black" style={{ color: summary.redis.up ? '#196f5a' : '#b83025' }}>
+                {summary.redis.up ? `${summary.redis.ping_ms} ms` : 'Down'}
+              </div>
+              <div className="text-[10px] text-[#9d8a72] mt-1">PING round trip made by the backend</div>
+            </>
+          )}
+        </Card>
+        <Card className="p-4">
+          <p className="text-[10px] font-semibold uppercase tracking-widest text-[#9d8a72] mb-2">Database Pool</p>
+          {summary === null ? <span className="text-xs text-[#9d8a72]">—</span> : summary.db_pool.available ? (
+            <>
+              <div className="text-2xl font-black" style={{ color: '#2c2016' }}>
+                {summary.db_pool.active}<span className="text-sm text-[#9d8a72]"> / {summary.db_pool.size} active</span>
+              </div>
+              <div className="text-[10px] text-[#9d8a72] mt-1">
+                {summary.db_pool.idle} idle · {summary.db_pool.overflow} overflow (max {summary.db_pool.max_overflow ?? '?'})
+              </div>
+            </>
+          ) : <span className="text-xs text-[#9d8a72]">Pool counters not available for this driver</span>}
+        </Card>
+      </div>
 
       {/* Services */}
       <div className="grid grid-cols-3 gap-3">
