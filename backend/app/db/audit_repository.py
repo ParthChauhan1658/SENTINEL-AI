@@ -121,6 +121,25 @@ class AuditRepository:
         async with self._session_factory() as session:
             return [tuple(r) for r in (await session.execute(query)).all()]
 
+    async def export_rows(
+        self,
+        start: datetime,
+        end: datetime,
+        patient_ids: Optional[list[str]],
+        limit: int,
+    ) -> list[AuditLogEntry]:
+        """Rows with start <= escalated_at < end, oldest first; at most `limit`."""
+        query = (
+            select(AuditLogEntry)
+            .where(AuditLogEntry.escalated_at >= start, AuditLogEntry.escalated_at < end)
+            .order_by(AuditLogEntry.escalated_at, AuditLogEntry.id)
+            .limit(limit)
+        )
+        if patient_ids is not None:
+            query = query.where(AuditLogEntry.patient_id.in_(patient_ids))
+        async with self._session_factory() as session:
+            return list((await session.execute(query)).scalars().all())
+
     async def get_by_id(self, entry_id: int) -> AuditLogEntry | None:
         """Retrieve a single AuditLogEntry by primary key."""
         async with self._session_factory() as session:

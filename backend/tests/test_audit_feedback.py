@@ -1,9 +1,11 @@
 """
-Clinician feedback and feedback statistics.
+Clinician feedback, feedback statistics and the Admin audit export.
 """
 
 from __future__ import annotations
 
+import csv
+import io
 import json
 from datetime import datetime, timezone
 from types import SimpleNamespace
@@ -78,6 +80,7 @@ def as_role(api, role: Role) -> None:
 def test_permission_matrix_for_new_features():
     assert PERMISSIONS[Permission.FEEDBACK_WRITE] == {Role.DOCTOR, Role.NURSE}
     assert PERMISSIONS[Permission.FEEDBACK_READ] == {Role.ADMIN, Role.DOCTOR, Role.NURSE}
+    assert PERMISSIONS[Permission.AUDIT_EXPORT] == {Role.ADMIN}
     assert PERMISSIONS[Permission.METRICS_READ] == {Role.ADMIN, Role.TECHNICIAN}
     assert PERMISSIONS[Permission.SYSTEM_READ] == set(Role)
 
@@ -235,6 +238,111 @@ async def test_stats_endpoint_only_counts_original_escalations_in_the_window(api
 async def test_stats_permissions(api, role, expected):
     as_role(api, role)
     assert (await api.get("/api/v1/audit/feedback/stats")).status_code == expected
+
+
+# ── export ────────────────────────────────────────────────────────────────────
+
+RANGE = {"start": "2026-01-01", "end": "2026-01-31"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("role,expected", [
+    (Role.ADMIN, 200), (Role.DOCTOR, 403), (Role.NURSE, 403), (Role.TECHNICIAN, 403),
+])
+async def test_only_admin_can_export(api, role, expected):
+    as_role(api, role)
+    assert (await api.get("/api/v1/audit/export", params=RANGE)).status_code == expected
+
+
+@pytest.mark.asyncio
+async def test_export_csv_range_is_inclusive_of_the_end_date(api):
+    as_role(api, Role.ADMIN)
+    stack = api.stack
+    await add(stack, patient="P1", when=utc(2025, 12, 31, 23, 59))      # before
+    first = await add(stack, patient="P1", when=utc(2026, 1, 1, 0, 0))
+    last = await add(stack, patient="P2", when=utc(2026, 1, 31, 23, 59))
+    await add(stack, patient="P3", when=utc(2026, 2, 1, 0, 0))          # after
+    resp = await api.get("/api/v1/audit/export", params=RANGE)
+    assert resp.headers["content-type"].startswith("text/csv")
+    assert "attachment" in resp.headers["content-disposition"] and ".csv" in resp.headers["content-disposition"]
+    rows = list(csv.DictReader(io.StringIO(resp.text)))
+    assert [int(r["id"]) for r in rows] == [first, last]
+    assert rows[0]["patient_id"] == "P1" and rows[0]["shal_band"] == "CRITICAL"
+    assert json.loads(rows[0]["vitals_snapshot"]) == {"heart_rate": 150}
+
+
+@pytest.mark.asyncio
+async def test_export_json_with_feedback_and_ward(api):
+    as_role(api, Role.ADMIN)
+    stack = api.stack
+    await stack.config.set_ward("P1", "icu")
+    entry_id = await add(stack, patient="P1")
+    api.user["role"] = Role.DOCTOR
+    await api.post(f"/api/v1/audit/{entry_id}/feedback", json={"label": "FALSE_POSITIVE", "note": "sensor slipped"})
+    as_role(api, Role.ADMIN)
+    resp = await api.get("/api/v1/audit/export", params={**RANGE, "format": "json"})
+    body = resp.json()
+    assert resp.headers["content-type"].startswith("application/json") and body["count"] == 1
+    entry = body["entries"][0]
+    assert entry["ward_id"] == "icu" and entry["feedback_label"] == "FALSE_POSITIVE"
+    assert entry["feedback_note"] == "sensor slipped"
+
+
+@pytest.mark.asyncio
+async def test_export_filters_by_patient_and_ward(api):
+    as_role(api, Role.ADMIN)
+    stack = api.stack
+    await stack.config.set_ward("P1", "icu")
+    await stack.config.set_ward("P2", "icu")
+    await stack.config.set_ward("P3", "ward-b")
+    for p in ("P1", "P2", "P3"):
+        await add(stack, patient=p)
+
+    async def patients(**params):
+        body = (await api.get("/api/v1/audit/export", params={**RANGE, "format": "json", **params})).json()
+        return sorted(e["patient_id"] for e in body["entries"])
+
+    assert await patients() == ["P1", "P2", "P3"]
+    assert await patients(patient_id="P2") == ["P2"]
+    assert await patients(ward_id="icu") == ["P1", "P2"]
+    assert await patients(ward_id="icu", patient_id="P1") == ["P1"]
+    assert await patients(ward_id="icu", patient_id="P3") == []         # P3 is not on that ward
+    assert await patients(ward_id="no-such-ward") == []
+
+
+@pytest.mark.asyncio
+async def test_export_validation_and_row_cap(api, monkeypatch):
+    as_role(api, Role.ADMIN)
+    assert (await api.get("/api/v1/audit/export")).status_code == 422                       # range is required
+    assert (await api.get("/api/v1/audit/export", params={"start": "x", "end": "2026-01-02"})).status_code == 422
+    assert (await api.get("/api/v1/audit/export", params={"start": "2026-02-01", "end": "2026-01-01"})).status_code == 422
+    assert (await api.get("/api/v1/audit/export", params={**RANGE, "format": "xml"})).status_code == 422
+    for _ in range(3):
+        await add(api.stack)
+    monkeypatch.setenv("AUDIT_EXPORT_MAX_ROWS", "2")
+    resp = await api.get("/api/v1/audit/export", params=RANGE)
+    assert resp.status_code == 413 and "narrow" in resp.json()["detail"]
+    monkeypatch.setenv("AUDIT_EXPORT_MAX_ROWS", "3")
+    assert (await api.get("/api/v1/audit/export", params=RANGE)).status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_export_csv_neutralises_formula_cells(api):
+    as_role(api, Role.ADMIN)
+    entry_id = await add(api.stack)
+    api.user["role"] = Role.DOCTOR
+    await api.post(f"/api/v1/audit/{entry_id}/feedback", json={"label": "UNCERTAIN", "note": "=HYPERLINK(\"http://evil\")"})
+    as_role(api, Role.ADMIN)
+    row = list(csv.DictReader(io.StringIO((await api.get("/api/v1/audit/export", params=RANGE)).text)))[0]
+    assert row["feedback_note"].startswith("'=")
+
+
+@pytest.mark.asyncio
+async def test_export_is_logged(api, caplog):
+    as_role(api, Role.ADMIN)
+    with caplog.at_level("WARNING", logger="app.api.routes.audit"):
+        await api.get("/api/v1/audit/export", params={**RANGE, "patient_id": "P1"})
+    assert any("AUDIT EXPORT by user 7" in r.message and "patient=P1" in r.message for r in caplog.records)
 
 
 def test_date_parsing():

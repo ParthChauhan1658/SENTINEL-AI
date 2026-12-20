@@ -41,15 +41,16 @@ Screenshots and a demo video are coming soon.
 23. [Authentication and Roles](#authentication-and-roles)
 24. [Clinician Feedback Loop](#clinician-feedback-loop)
 25. [Observability and Metrics](#observability-and-metrics)
-26. [Testing](#testing)
-27. [Security Notes](#security-notes)
-28. [Production Hardening (Changelog)](#production-hardening-changelog)
-29. [Known Limitations and Bugs](#known-limitations-and-bugs)
-30. [Troubleshooting](#troubleshooting)
-31. [My Contributions](#my-contributions)
-32. [Limitations & Disclaimer](#limitations--disclaimer)
-33. [Team](#team)
-34. [License](#license)
+26. [Audit Export and Compliance](#audit-export-and-compliance)
+27. [Testing](#testing)
+28. [Security Notes](#security-notes)
+29. [Production Hardening (Changelog)](#production-hardening-changelog)
+30. [Known Limitations and Bugs](#known-limitations-and-bugs)
+31. [Troubleshooting](#troubleshooting)
+32. [My Contributions](#my-contributions)
+33. [Limitations & Disclaimer](#limitations--disclaimer)
+34. [Team](#team)
+35. [License](#license)
 
 ---
 
@@ -156,6 +157,7 @@ The sandbox also ships a full shadcn/ui component set with Radix, Recharts and F
 SENTINEL/
 ├── README.md
 ├── .env.example                     Environment template (copy to .env)
+├── COMPLIANCE.md                    What is simulated, what is stored, what must change (a gap list)
 ├── backend/
 │   ├── app/
 │   │   ├── main.py                  FastAPI app, startup wiring, /health, auto-simulation
@@ -165,7 +167,7 @@ SENTINEL/
 │   │   │   ├── config.py            Configuration CRUD and ward assignment
 │   │   │   ├── vitals.py            Ingest, latest reading, fall acknowledge, WebSocket
 │   │   │   ├── simulator.py         Start / stop / status
-│   │   │   ├── audit.py             Audit queries, clinician feedback and stats
+│   │   │   ├── audit.py             Audit queries, clinician feedback and stats, Admin export
 │   │   │   ├── system.py            /metrics (Prometheus) and the System Health summary
 │   │   │   ├── settings.py          Contacts, test SMS/email, Calendly
 │   │   │   └── doctors.py           Nearby facilities (OSM + SerpAPI)
@@ -406,6 +408,7 @@ Loaded from `.env` at the repository root. Variables already set in the shell ta
 | `ALERT_COOLDOWN_SECONDS` | No | `300` | Repeat-escalation suppression window; `0` disables |
 | `METRICS_TOKEN` | No | disabled | Static bearer token (16+ characters) a Prometheus scraper can use for `/metrics` |
 | `METRICS_WINDOW_SECONDS` | No | `900` | Rolling window for latency quantiles and the `*_window` series |
+| `AUDIT_EXPORT_MAX_ROWS` | No | `50000` | Largest audit export; bigger ranges get `413` |
 
 ---
 
@@ -763,6 +766,7 @@ curl -X POST http://localhost:8000/api/v1/vitals/ingest \
 | GET | `/api/v1/audit/patient/{patient_id}/latest?limit=10&offset=0` | Per patient |
 | GET | `/api/v1/audit/incident/{escalation_id}` | Every audit row of one incident (escalation plus late EMS outcome), oldest first |
 | GET | `/api/v1/audit/feedback/stats?start=&end=` | False-positive rates by patient, ward and syndrome (see [Clinician Feedback Loop](#clinician-feedback-loop)) |
+| GET | `/api/v1/audit/export?start=&end=&patient_id=&ward_id=&format=csv\|json` | Admin only; see [Audit Export and Compliance](#audit-export-and-compliance) |
 | GET | `/api/v1/audit/{entry_id}` | Single entry |
 | POST | `/api/v1/audit/{entry_id}/feedback` | Doctor or Nurse: `{label: TRUE_POSITIVE\|FALSE_POSITIVE\|UNCERTAIN, note?}` |
 
@@ -1186,6 +1190,7 @@ JWT bearer tokens (HS256), passwords hashed with scrypt. The account is re-read 
 | Ingest vitals with a user token | ✔ | | | ✔ |
 | Give feedback on an escalation | | ✔ | ✔ | |
 | View feedback statistics | ✔ | ✔ | ✔ | |
+| Export the audit log | ✔ | | | |
 | Read `/metrics` | ✔ | | | ✔ |
 | System Health summary (counters only) | ✔ | ✔ | ✔ | ✔ |
 | Configuration | ✔ | | | |
@@ -1269,6 +1274,28 @@ The window is `METRICS_WINDOW_SECONDS` (default 900). Route groups come from the
 
 ---
 
+## Audit Export and Compliance
+
+`GET /api/v1/audit/export` (Admin only) downloads audit rows whose `escalated_at` falls in a range.
+
+| Parameter | Notes |
+|---|---|
+| `start`, `end` | Required. ISO date or datetime. A bare `end` date includes that whole day. |
+| `patient_id` | Optional |
+| `ward_id` | Optional; patients **currently** assigned to that ward |
+| `format` | `csv` (default) or `json` |
+
+```bash
+curl -o audit.csv "http://localhost:8000/api/v1/audit/export?start=2026-01-01&end=2026-01-31&ward_id=icu" \
+  -H "Authorization: Bearer $ADMIN_TOKEN"
+```
+
+Rows are oldest first and include the feedback columns and the patient's ward. Ranges that match more than `AUDIT_EXPORT_MAX_ROWS` rows get `413`. CSV cells that start like a spreadsheet formula (`=`, `+`, `-`, `@`) are prefixed with `'`. Each export writes a warning log line with the user, filters and row count; that is an ordinary application log, not a tamper-evident record.
+
+**[COMPLIANCE.md](COMPLIANCE.md)** is a short, honest gap list: what is simulated and what is real, what data is stored and for how long, what leaves the system, and what would have to change before real clinical use (encryption at rest, signed data-processing agreements, real audit-log immutability and more). It does not claim compliance with any standard.
+
+---
+
 ## Testing
 
 ### Unit tests (no live services; fakeredis, SQLite and mocks)
@@ -1283,7 +1310,7 @@ pytest tests --ignore=tests/e2e
 | `test_signal_processor.py` | 10 | Interpolation, overrides, priority, HRV drop, activity, location |
 | `test_scoring_engine.py` | 12 | Sublayers and bands; includes a slow F1 benchmark that skips without the CSV |
 | `test_escalation_engine.py` | 12 | 8 engine tests and 4 fall-protocol tests |
-| `test_audit_feedback.py` | 25 | Feedback permissions and rules, statistics, migration |
+| `test_audit_feedback.py` | 35 | Feedback permissions and rules, statistics, Admin export, migration |
 | `test_auth.py` | 19 | Every route requires auth, role matrix, tokens, CORS, WebSocket |
 | `test_channels.py` | 10 | Channel switches across all escalation paths |
 | `test_clinical_config.py` | 70 | Default parity, validation, layering, runtime scoring, CRUD API |
@@ -1337,6 +1364,7 @@ Fixtures cover silent sepsis, normal, exercise, hard override, fall and low-sign
 - Set `JWT_SECRET` and serve everything over HTTPS; there is no TLS in the app.
 - There is no login rate limiting or account lockout, no token revocation list (disable the account instead), and the browser keeps the token in `localStorage`.
 - `/health` and `/docs` are public.
+- **[COMPLIANCE.md](COMPLIANCE.md)** lists what is simulated, what is stored and sent where, and what must change before real clinical use. It claims no compliance. In particular, audit-log immutability is not enforced by the database.
 - The Gemini key is sent as a URL query parameter, so keep request URLs out of logs.
 - Patient vitals and location are sent to the configured third-party providers.
 
@@ -1359,6 +1387,7 @@ Fixtures cover silent sepsis, normal, exercise, hard override, fall and low-sign
 | Channels global | Enabled per hospital, ward or patient | Customers use different tools |
 | Nobody could say whether an alert was right | Clinician feedback and false-positive statistics | Evidence for tuning thresholds, without guessing |
 | System Health showed made-up gauges and a fixed "100+" audit count | `/metrics`, per-channel success rates, suppression rate, Redis and DB pool figures | Operators see real delivery problems |
+| No way to hand the audit trail to a reviewer | Admin CSV/JSON export with filters, a row cap and a log line | Reviews and investigations |
 
 **Upgrade notes.** Install the new requirement (`PyJWT`). Set `JWT_SECRET` and the first Admin. API clients must now authenticate; devices should use `INGEST_API_KEY`.
 

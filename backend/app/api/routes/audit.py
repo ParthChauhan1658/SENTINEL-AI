@@ -7,15 +7,21 @@ GET  /api/v1/audit/patient/{patient_id}/latest — most recent entries for a pat
 GET  /api/v1/audit/incident/{escalation_id}    — every row of one incident
 POST /api/v1/audit/{entry_id}/feedback     — clinician review (Doctor, Nurse)
 GET  /api/v1/audit/feedback/stats          — false-positive rates by patient, ward, syndrome
+GET  /api/v1/audit/export                  — CSV or JSON download (Admin)
 """
 
 from __future__ import annotations
 
+import csv
+import io
+import json
 import logging
+import os
 from datetime import date, datetime, time, timedelta, timezone
-from typing import Optional
+from typing import Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi.responses import Response
 
 from app.api.auth import CurrentUser, require
 from app.core.constants import AUDIT_QUERY_LIMIT_DEFAULT
@@ -25,6 +31,8 @@ from app.services.feedback_stats import summarize_feedback
 
 logger = logging.getLogger(__name__)
 
+EXPORT_MAX_ROWS_ENV = "AUDIT_EXPORT_MAX_ROWS"
+EXPORT_MAX_ROWS_DEFAULT = 50_000
 
 # Every audit route requires audit access.
 router = APIRouter(dependencies=[Depends(require(Permission.AUDIT_READ))])
@@ -184,6 +192,91 @@ async def feedback_stats(
         "end_exclusive": end_dt.isoformat() if end_dt else None,
     }
     return result
+
+
+_EXPORT_COLUMNS = [
+    "id", "escalation_id", "escalation_status", "patient_id", "ward_id", "session_id", "reading_id",
+    "escalated_at", "shal_band", "final_score", "hard_override_active", "hard_override_type",
+    "decision_source", "confidence", "reasoning_summary", "differential_diagnoses",
+    "syndromes_fired", "trends_fired", "vitals_snapshot", "config_applied",
+    "ems_dispatched", "sms_sent", "email_sent", "fcm_sent", "appointment_booked",
+    "ems_response_code", "appointment_id", "actions_latency_ms", "fall_event_type",
+    "feedback_label", "feedback_note", "feedback_by", "feedback_at",
+]
+
+
+def _csv_safe(value) -> str:
+    """Stop spreadsheet programs from running a cell that starts like a formula."""
+    text = "" if value is None else str(value)
+    return "'" + text if text[:1] in ("=", "+", "-", "@", "\t", "\r") else text
+
+
+@router.get("/api/v1/audit/export")
+async def export_audit(
+    request: Request,
+    user: CurrentUser = Depends(require(Permission.AUDIT_EXPORT)),
+    start: str = Query(description="ISO date/datetime, inclusive"),
+    end: str = Query(description="ISO date/datetime; a bare date includes that whole day"),
+    patient_id: Optional[str] = Query(default=None),
+    ward_id: Optional[str] = Query(default=None, description="Patients currently assigned to this ward"),
+    format: Literal["csv", "json"] = Query(default="csv"),
+):
+    """
+    Admin-only download of audit rows (escalated_at in [start, end)), oldest first, with
+    optional patient and ward filters. The export is logged with the user and filters, but
+    that log is an ordinary application log, not a tamper-evident record.
+    """
+    start_dt = _parse_when(start, "start", end=False)
+    end_dt = _parse_when(end, "end", end=True)
+    if end_dt <= start_dt:
+        raise HTTPException(status_code=422, detail="'end' must be after 'start'")
+
+    ward_of: dict[str, str] = await request.app.state.config_service.repository.list_assignments()
+    patient_ids: Optional[list[str]] = None
+    if ward_id:
+        patient_ids = [p for p, w in ward_of.items() if w == ward_id]
+    if patient_id:
+        patient_ids = [patient_id] if patient_ids is None or patient_id in patient_ids else []
+
+    cap = int(os.getenv(EXPORT_MAX_ROWS_ENV, EXPORT_MAX_ROWS_DEFAULT))
+    rows = [] if patient_ids == [] else await request.app.state.audit_repo.export_rows(
+        start_dt, end_dt, patient_ids, cap + 1
+    )
+    if len(rows) > cap:
+        raise HTTPException(
+            status_code=413,
+            detail=f"More than {cap} rows match; narrow the date range or add a filter.",
+        )
+
+    records = []
+    for entry in rows:
+        record = _serialize(entry)
+        record["ward_id"] = ward_of.get(entry.patient_id)
+        for field in ("syndromes_fired", "trends_fired", "vitals_snapshot"):
+            record[field] = getattr(entry, field)
+        records.append(record)
+
+    logger.warning(
+        "AUDIT EXPORT by user %d (%s): %d rows, %s..%s, patient=%s ward=%s format=%s",
+        user.id, user.email, len(records), start_dt.isoformat(), end_dt.isoformat(),
+        patient_id, ward_id, format,
+    )
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    if format == "json":
+        body = json.dumps({"count": len(records), "entries": records}, default=str)
+        return Response(
+            body, media_type="application/json",
+            headers={"Content-Disposition": f'attachment; filename="audit-{stamp}.json"'},
+        )
+    buffer = io.StringIO()
+    writer = csv.writer(buffer)
+    writer.writerow(_EXPORT_COLUMNS)
+    for record in records:
+        writer.writerow([_csv_safe(record.get(col)) for col in _EXPORT_COLUMNS])
+    return Response(
+        buffer.getvalue(), media_type="text/csv",
+        headers={"Content-Disposition": f'attachment; filename="audit-{stamp}.csv"'},
+    )
 
 
 @router.get("/api/v1/audit/{entry_id}")

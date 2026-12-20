@@ -54,6 +54,7 @@ class Permission(str, Enum):
     USERS_MANAGE = "users:manage"
     FEEDBACK_WRITE = "feedback:write"
     FEEDBACK_READ = "feedback:read"
+    AUDIT_EXPORT = "audit:export"
     METRICS_READ = "metrics:read"
     SYSTEM_READ = "system:read"
 
@@ -81,6 +82,7 @@ PERMISSIONS: dict[Permission, frozenset[Role]] = {
     # Judging whether an alert was right is a clinical call, so Admins cannot do it.
     Permission.FEEDBACK_WRITE:    frozenset({Role.DOCTOR, Role.NURSE}),
     Permission.FEEDBACK_READ:     _CLINICAL,       # aggregates are built from patient records
+    Permission.AUDIT_EXPORT:      frozenset({Role.ADMIN}),
     Permission.METRICS_READ:      _OPERATIONS,     # Prometheus text; scrapers may use METRICS_TOKEN
     Permission.SYSTEM_READ:       _ALL,            # aggregate counters only, no patient data
 }
