@@ -156,9 +156,17 @@ async def submit_feedback(
         raise HTTPException(status_code=404, detail=f"Audit entry {entry_id} not found")
     if (entry.escalation_status or "DISPATCHED") != "DISPATCHED":
         original = None
-        if entry.escalation_id:
+        if entry.escalation_status == "EMS_FOLLOW_UP" and entry.escalation_id:
+            # a late EMS outcome shares its incident with the escalation it belongs to
             for row in await audit_repo.get_by_escalation_id(entry.escalation_id):
                 if (row.escalation_status or "DISPATCHED") == "DISPATCHED":
+                    original = row.id
+                    break
+        elif entry.escalation_status == "SUPPRESSED_COOLDOWN":
+            # a suppressed repeat is its own escalation; the one it repeated is the patient's
+            # latest original escalation before it
+            for row in await audit_repo.get_by_patient(entry.patient_id, limit=200):
+                if (row.escalation_status or "DISPATCHED") == "DISPATCHED" and row.escalated_at <= entry.escalated_at:
                     original = row.id
                     break
         hint = f" Review entry {original} instead." if original else ""

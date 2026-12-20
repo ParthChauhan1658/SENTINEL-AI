@@ -153,10 +153,11 @@ async def test_unknown_entry_is_404(api):
 
 @pytest.mark.asyncio
 async def test_suppressed_and_follow_up_rows_point_to_the_original(api):
+    # As written by the engine: a follow-up shares its incident id; a suppressed repeat does not.
     older = await add(api.stack, when=utc(2026, 1, 10, 11), escalation_id="inc-0")
     original = await add(api.stack, when=utc(2026, 1, 10, 12), escalation_id="inc-1")
     follow_up = await add(api.stack, when=utc(2026, 1, 10, 12, 1), status="EMS_FOLLOW_UP", escalation_id="inc-1")
-    suppressed = await add(api.stack, when=utc(2026, 1, 10, 12, 2), status="SUPPRESSED_COOLDOWN", escalation_id="inc-1")
+    suppressed = await add(api.stack, when=utc(2026, 1, 10, 12, 2), status="SUPPRESSED_COOLDOWN", escalation_id="inc-2")
     other_patient = await add(api.stack, patient="P9", when=utc(2026, 1, 10, 12, 1))
     for row_id in (suppressed, follow_up):
         resp = await api.post(f"/api/v1/audit/{row_id}/feedback", json={"label": "UNCERTAIN"})

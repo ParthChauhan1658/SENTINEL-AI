@@ -1,6 +1,7 @@
 """
 AuditRepository — all database operations for AuditLogEntry.
-Immutable: only INSERT, never UPDATE.
+Append-only by convention: rows are inserted, and only the feedback_* columns are updated
+afterwards. The database does not enforce this (see COMPLIANCE.md).
 """
 
 from __future__ import annotations
@@ -31,7 +32,7 @@ class AuditRepository:
     async def insert(self, entry: AuditLogEntry) -> AuditLogEntry:
         """
         Insert an immutable audit log entry.
-        Never updates existing rows.
+        Rows are never rewritten; only the feedback_* columns are filled in later (set_feedback).
         """
         async with self._session_factory() as session:
             session.add(entry)

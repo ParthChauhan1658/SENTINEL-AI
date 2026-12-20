@@ -1397,7 +1397,7 @@ Fixtures cover silent sepsis, normal, exercise, hard override, fall and low-sign
 
 ### Needs a clinical decision
 
-1. **Fractional readings fall between SL1 ranges and score 0.** The table uses whole-number ranges, so for example SpO₂ 91.5%, heart rate 90.5 or temperature 39.05 °C score nothing. The behaviour is preserved by default. On the synthetic dataset, rounding to NEWS2 recording precision before the lookup would change the SL1 sublayer on 281 of 1,000 readings, the final score on 215 and the band on 74, and raise CRITICAL readings from 402 to 435 (each patient scored under their own ID). The ranges can be closed through configuration (`gt`/`lt` bounds).
+1. **The SL1 fractional-range fix needs clinical sign-off.** The ranges used to leave gaps between whole-number bands, so fractional readings such as SpO₂ 91.5% scored 0. They are now contiguous. On the synthetic dataset this changed the SL1 sublayer on 278 of 1,000 readings, the final score on 215 and the band on 81, and raised CRITICAL readings from 402 to 437 (each patient scored under their own ID). It is a change to clinical scoring and should be reviewed by a clinician; a site can restore the old ranges through configuration.
 
 ### Escalation and backend
 
@@ -1409,18 +1409,18 @@ Fixtures cover silent sepsis, normal, exercise, hard override, fall and low-sign
 7. **Empty `.env` values override defaults** for several variables.
 8. **Metrics are per process and in memory.** They reset on restart and, with several backend instances, each one reports only its own traffic. There is no database-query latency, tracing or bundled alert rules.
 9. **Feedback overwrites.** A second review of the same escalation replaces the first (no history), the free-text note is not screened for identifying details, and the web UI has no feedback screen yet (API only).
-8. **The simulator start route defaults to `backend/data/synthetic`,** which does not exist. Set `CSV_DATA_DIR` if the Restart button fails.
-9. The "three sustained readings" rule in SL1 has no effect, and `SCORE_MAX_POSSIBLE` is unused.
-10. The audit list ignores `offset`.
-11. `anthropic`, `sendgrid`, `alembic` and `pydantic-settings` are listed in requirements but appear unused. There is no migration tool.
-12. Configuration keeps the latest revision only, not a history of previous values.
+10. **The simulator start route defaults to `backend/data/synthetic`,** which does not exist. Set `CSV_DATA_DIR` if the Restart button fails.
+11. The "three sustained readings" rule in SL1 has no effect, and `SCORE_MAX_POSSIBLE` is unused.
+12. The audit list ignores `offset`.
+13. `anthropic`, `sendgrid`, `alembic` and `pydantic-settings` are listed in requirements but appear unused. There is no migration tool.
+14. Configuration keeps the latest revision only, not a history of previous values.
 
 ### Frontend
 
-13. **The risk score can be stale.** It comes from the newest audit entry (any patient).
-14. Score layer breakdown and system gauges are not real measurements. The "Audit Entries" tile shows `100+` whenever any entry exists.
-15. Some labels are fixed or outdated, such as "Ward 4B" and a mention of SendGrid.
-16. There are no screens for configuration or user management, and controls a role cannot use are still shown (the API refuses them).
+15. **The risk score can be stale.** It comes from the newest audit entry (any patient).
+16. The score layer breakdown on the Dashboard is not a real measurement. (The System Health page now shows measured values only.)
+17. Some labels are fixed or outdated, such as "Ward 4B" and a mention of SendGrid.
+18. There are no screens for configuration or user management, and controls a role cannot use are still shown (the API refuses them).
 
 ---
 

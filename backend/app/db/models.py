@@ -1,6 +1,8 @@
 """
 SQLAlchemy 2.0 ORM models for SENTINEL.
-AuditLogEntry is immutable — only INSERT, never UPDATE.
+AuditLogEntry rows are only ever inserted by the application; the single exception is the
+four feedback_* columns, which a clinician's review fills in later. Nothing in the database
+enforces this (see COMPLIANCE.md: audit-log immutability is not guaranteed).
 """
 
 from __future__ import annotations
@@ -63,7 +65,7 @@ class PatientWard(Base):
 
 
 class AuditLogEntry(Base):
-    """Immutable audit record written after every escalation."""
+    """Audit record written after every escalation (append-only by convention, not enforced)."""
 
     __tablename__ = "audit_log"
 
